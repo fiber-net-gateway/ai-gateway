@@ -78,14 +78,15 @@ async::Task<void> send_json(http::HttpExchange &exchange, const AiServerCatReque
 
 AiServer::AiServer(event::EventLoop &accept_loop, event::EventLoopGroup &worker_group, dns::SharedDnsCache2 &dns_cache,
                    ProviderPoolOptions pool_options, cat::CatClient *cat_client, std::size_t audit_max_record_bytes,
-                   log::AppenderId audit_appender_id, LlmAuditHttpSender *audit_http_sender) :
+                   log::AppenderId audit_appender_id, LlmAuditHttpSender *audit_http_sender,
+                   SensitiveDetectorOptions sensitive_detector_options) :
     accept_loop_(&accept_loop), worker_group_(&worker_group), cat_client_(cat_client),
     audit_max_record_bytes_(audit_max_record_bytes), audit_appender_id_(audit_appender_id),
     audit_http_sender_(audit_http_sender), workers_(worker_group.size()), rate_limiters_(worker_group.size()),
     rate_limit_remote_client_(worker_group),
     rate_limit_coordinator_(rate_limiters_, rate_limit_ring_, rate_limit_remote_client_),
     provider_connections_(worker_group, dns_cache, pool_options), provider_client_(provider_connections_),
-    metrics_(worker_group),
+    sensitive_detector_(worker_group, std::move(sensitive_detector_options)), metrics_(worker_group),
     server_(accept_loop, [this](http::HttpExchange &exchange) { return handle(exchange); }, &worker_group) {
     FIBER_ASSERT(worker_group.size() > 0);
     config_stop_publisher_ = config_stop_.acquire_publisher();
@@ -107,6 +108,11 @@ async::Task<bool> AiServer::start_config_workers(LlmConfigManager &config_manage
         co_return false;
     }
     if (!co_await provider_connections_.init()) {
+        co_await rate_limit_coordinator_.shutdown();
+        co_return false;
+    }
+    if (!sensitive_detector_.init()) {
+        co_await provider_connections_.shutdown();
         co_await rate_limit_coordinator_.shutdown();
         co_return false;
     }
@@ -233,6 +239,7 @@ async::Task<void> AiServer::shutdown_and_wait() {
     co_await config_tasks_.join();
     co_await sweep_tasks_.join();
     co_await rate_limit_coordinator_.shutdown();
+    co_await sensitive_detector_.shutdown();
     co_await provider_connections_.shutdown();
     metrics_.stop_collecting();
     co_await metrics_.wait_for_idle();
@@ -274,14 +281,16 @@ async::Task<void> AiServer::handle(http::HttpExchange &exchange) {
             co_return;
         }
         const auto ring = rate_limit_ring_.snapshot();
+        const SensitiveDetectorStats sensitive_stats = sensitive_detector_.stats();
 #if AI_SERVER_AUDIT_HTTP
         const LlmAuditDeliveryStats delivery_stats =
                 audit_http_sender_ ? audit_http_sender_->stats() : LlmAuditDeliveryStats{};
         auto collected = co_await metrics_.collect(rate_limiters_.stats(), ring ? ring->nodes.size() : 0, nullptr,
-                                                   &delivery_stats);
+                                                   &delivery_stats, &sensitive_stats);
 #else
         const log::AppenderStats audit_stats = log::LoggerManager::global().appender_stats(audit_appender_id_);
-        auto collected = co_await metrics_.collect(rate_limiters_.stats(), ring ? ring->nodes.size() : 0, &audit_stats);
+        auto collected = co_await metrics_.collect(rate_limiters_.stats(), ring ? ring->nodes.size() : 0, &audit_stats,
+                                                   nullptr, &sensitive_stats);
 #endif
         if (!collected) {
             co_await send_json(exchange, cat_request, collected.error() == common::IoErr::Busy ? 503 : 500,
@@ -307,12 +316,7 @@ async::Task<void> AiServer::handle(http::HttpExchange &exchange) {
         metrics.request_started(protocol);
         const auto started = event::EventLoop::current().now();
         LlmRequestHandler handler(provider_client_, worker.provider_runtime, rate_limit_coordinator_, metrics,
-                                  audit_max_record_bytes_
-#if AI_SERVER_AUDIT_HTTP
-                                  ,
-                                  audit_http_sender_
-#endif
-        );
+                                  audit_max_record_bytes_, audit_http_sender_, &sensitive_detector_);
         co_await handler.handle(exchange, protocol, worker.config, &cat_request);
         metrics.request_finished(
                 protocol, exchange.response_stats(),

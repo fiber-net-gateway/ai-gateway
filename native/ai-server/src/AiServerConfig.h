@@ -26,6 +26,20 @@ namespace fiber::ai_server {
 
 using LocalIpv4Detector = std::expected<net::LocalIpv4Selection, net::LocalIpv4Error> (*)() noexcept;
 
+// External sensitive-information detection service settings
+// (docs/sensitive-filter-design.md section 4). Values come from the
+// SENSITIVE_APP_* configuration keys.
+struct SensitiveAppSettings {
+    std::string service{"sensitive-app.app"};
+    std::string group{"DEFAULT_GROUP"};
+    std::string path{"/api/v1/detect"};
+    std::string token;
+    std::chrono::milliseconds connect_timeout{1000};
+    std::chrono::milliseconds request_timeout{2000};
+    std::size_t max_text_bytes = 1024 * 1024;
+    std::size_t max_idle_connections = 32;
+};
+
 enum class AiServerConfigErrorCode : std::uint8_t {
     OpenFailed,
     ReadFailed,
@@ -68,6 +82,7 @@ public:
     [[nodiscard]] const std::optional<cat::CatClientConfig> &cat_config() const noexcept { return cat_config_; }
     [[nodiscard]] std::string_view logging_config_path() const noexcept { return logging_config_path_; }
     [[nodiscard]] const ProviderPoolOptions &provider_pool() const noexcept { return provider_pool_; }
+    [[nodiscard]] const SensitiveAppSettings &sensitive_app() const noexcept { return sensitive_app_; }
 #if AI_SERVER_AUDIT_HTTP
     [[nodiscard]] const LlmAuditDeliveryOptions &audit_delivery_options() const noexcept {
         return audit_delivery_options_;
@@ -80,7 +95,7 @@ private:
                    std::optional<net::LocalIpv4Selection> detected_local_ipv4, std::string service_name,
                    std::string service_group, std::string zone, std::string cluster,
                    std::optional<cat::CatClientConfig> cat_config, std::string logging_config_path,
-                   ProviderPoolOptions provider_pool
+                   ProviderPoolOptions provider_pool, SensitiveAppSettings sensitive_app
 #if AI_SERVER_AUDIT_HTTP
                    ,
                    LlmAuditDeliveryOptions audit_delivery_options
@@ -99,6 +114,7 @@ private:
     std::optional<cat::CatClientConfig> cat_config_;
     std::string logging_config_path_;
     ProviderPoolOptions provider_pool_{};
+    SensitiveAppSettings sensitive_app_{};
 #if AI_SERVER_AUDIT_HTTP
     LlmAuditDeliveryOptions audit_delivery_options_;
 #endif

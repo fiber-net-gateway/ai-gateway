@@ -798,6 +798,7 @@ void ModelsNode::rebuild_current() {
             route.allow_user_groups.push_back(group->second.node().current());
         }
         route.load_balance = model.load_balance;
+        route.sensitive_filter = model.sensitive_filter;
         if (model.rate_limit) {
             route.rate_limit = CompiledModelRateLimitRule{
                     .revision = rate_limit_revision,

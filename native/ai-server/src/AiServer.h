@@ -13,6 +13,7 @@
 #include "provider/ProviderConnectionManager.h"
 #include "provider/ProviderHttpClient.h"
 #include "provider/ProviderRuntime.h"
+#include "sensitive/SensitiveDetectorClient.h"
 
 #include <atomic>
 #include <cstddef>
@@ -51,7 +52,7 @@ public:
     AiServer(event::EventLoop &accept_loop, event::EventLoopGroup &worker_group, dns::SharedDnsCache2 &dns_cache,
              ProviderPoolOptions pool_options = {}, cat::CatClient *cat_client = nullptr,
              std::size_t audit_max_record_bytes = 0, log::AppenderId audit_appender_id = log::kInvalidAppenderId,
-             LlmAuditHttpSender *audit_http_sender = nullptr);
+             LlmAuditHttpSender *audit_http_sender = nullptr, SensitiveDetectorOptions sensitive_detector_options = {});
     ~AiServer();
 
     [[nodiscard]] async::Task<bool> start_config_workers(LlmConfigManager &config_manager) noexcept;
@@ -61,6 +62,7 @@ public:
     [[nodiscard]] async::Task<void> shutdown_and_wait();
     [[nodiscard]] int fd() const noexcept;
     [[nodiscard]] RateLimitShardRing &rate_limit_ring() noexcept { return rate_limit_ring_; }
+    [[nodiscard]] SensitiveDetectorClient &sensitive_detector() noexcept { return sensitive_detector_; }
 
 private:
     struct WorkerState {
@@ -100,6 +102,7 @@ private:
     TokenRateLimitCoordinator rate_limit_coordinator_;
     ProviderConnectionManager provider_connections_;
     ProviderHttpClient provider_client_;
+    SensitiveDetectorClient sensitive_detector_;
     AiServerMetrics metrics_;
     http::Server server_;
     http::Http1Endpoint *http1_endpoint_ = nullptr;

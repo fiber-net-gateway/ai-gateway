@@ -311,6 +311,22 @@ void AiServerMetrics::Worker::rate_limit_settle(RateLimitSettleMetric result) no
     rate_limit_settles_[static_cast<std::size_t>(result)].inc();
 }
 
+void AiServerMetrics::Worker::sensitive_filter(LlmWireProtocol protocol, SensitiveFilterMode mode,
+                                               SensitiveDetectOutcome outcome) noexcept {
+    const std::size_t mode_index = mode == SensitiveFilterMode::DryRun ? 0 : 1;
+    const std::size_t outcome_index = static_cast<std::size_t>(outcome);
+    if (outcome_index >= sensitive_outcome_count()) {
+        return;
+    }
+    sensitive_filters_[(protocol_index(protocol) * 2 + mode_index) * sensitive_outcome_count() + outcome_index].inc();
+}
+
+void AiServerMetrics::Worker::sensitive_filter_latency(LlmWireProtocol protocol,
+                                                       std::chrono::microseconds duration) noexcept {
+    sensitive_latency_[protocol_index(protocol)].observe(
+            static_cast<std::uint64_t>(std::max<std::int64_t>(duration.count(), 0)));
+}
+
 void AiServerMetrics::Worker::sse_failure(LlmWireProtocol protocol) noexcept {
     sse_failures_[protocol_index(protocol)].inc();
 }
@@ -413,8 +429,45 @@ bool AiServerMetrics::initialize(event::EventLoopGroup &worker_group) {
     auto responses_rewrites = registry_.register_counter("ai_server_responses_policy_rewrites_total",
                                                          "Responses state requests normalized.",
                                                          std::array<std::string_view, 1>{"field"});
-    if (!responses_results || !responses_rewrites)
+    constexpr std::array<std::string_view, 3> kSensitiveLabels{"protocol", "mode", "outcome"};
+    constexpr std::array<std::string_view, 2> kSensitiveModes{"dry_run", "block"};
+    constexpr std::array<std::string_view, sensitive_outcome_count()> kSensitiveOutcomes{"allowed", "blocked", "error",
+                                                                                         "no_endpoint", "oversize"};
+    auto sensitive_filters = registry_.register_counter("ai_server_sensitive_filter_total",
+                                                        "Sensitive information filter outcomes.", kSensitiveLabels);
+    constexpr std::array<std::uint64_t, 10> kSensitiveLatencyBounds{
+            1000, 5000, 10000, 25000, 50000, 100000, 250000, 500000, 1000000, 2000000,
+    };
+    auto sensitive_latency = registry_.register_histogram("ai_server_sensitive_filter_latency_seconds",
+                                                          "Sensitive detection call latency.", kSensitiveLatencyBounds,
+                                                          prometheus::HistogramUnit::Microseconds, kProtocolLabel);
+    if (!responses_results || !responses_rewrites || !sensitive_filters || !sensitive_latency)
         return false;
+    std::array<prometheus::SeriesId, kProtocolNames.size() * kSensitiveModes.size() * kSensitiveOutcomes.size()>
+            sensitive_series;
+    std::array<prometheus::SeriesId, kProtocolNames.size()> sensitive_latency_series;
+    for (std::size_t protocol = 0; protocol < kProtocolNames.size(); ++protocol) {
+        for (std::size_t mode = 0; mode < kSensitiveModes.size(); ++mode) {
+            for (std::size_t outcome = 0; outcome < kSensitiveOutcomes.size(); ++outcome) {
+                auto id = registry_.register_series(*sensitive_filters, std::array<std::string_view, 3>{
+                                                                                kProtocolNames[protocol],
+                                                                                kSensitiveModes[mode],
+                                                                                kSensitiveOutcomes[outcome],
+                                                                        });
+                if (!id) {
+                    return false;
+                }
+                sensitive_series[(protocol * kSensitiveModes.size() + mode) * kSensitiveOutcomes.size() + outcome] =
+                        *id;
+            }
+        }
+        auto latency_id = registry_.register_series(*sensitive_latency,
+                                                    std::array<std::string_view, 1>{kProtocolNames[protocol]});
+        if (!latency_id) {
+            return false;
+        }
+        sensitive_latency_series[protocol] = *latency_id;
+    }
     std::array<prometheus::SeriesId, response_results.size()> response_result_series;
     std::array<prometheus::SeriesId, response_fields.size()> response_field_series;
     for (std::size_t i = 0; i < response_results.size(); ++i) {
@@ -655,6 +708,20 @@ bool AiServerMetrics::initialize(event::EventLoopGroup &worker_group) {
         worker.audit_generated_ = *audit_generated_value;
         worker.audit_generation_failures_ = *audit_generation_failure_value;
         worker.audit_capture_incomplete_ = *audit_capture_incomplete_value;
+        for (std::size_t i = 0; i < worker.sensitive_filters_.size(); ++i) {
+            auto value = shard->counter(sensitive_series[i]);
+            if (!value) {
+                return false;
+            }
+            worker.sensitive_filters_[i] = *value;
+        }
+        for (std::size_t protocol = 0; protocol < kProtocolNames.size(); ++protocol) {
+            auto value = shard->histogram(sensitive_latency_series[protocol]);
+            if (!value) {
+                return false;
+            }
+            worker.sensitive_latency_[protocol] = *value;
+        }
         for (std::size_t protocol = 0; protocol < kProtocolNames.size(); ++protocol) {
             for (std::size_t result = 0; result < kRequestResults.size(); ++result) {
                 auto value = shard->counter(request_series[protocol][result]);
@@ -754,8 +821,8 @@ void AiServerMetrics::set_config_generation(std::uint64_t generation) noexcept {
 
 async::Task<common::IoResult<mem::IoBufChain>>
 AiServerMetrics::collect(TokenRateLimiterStats limiter_stats, std::size_t cluster_nodes,
-                         const log::AppenderStats *audit_stats,
-                         const LlmAuditDeliveryStats *audit_delivery_stats) noexcept {
+                         const log::AppenderStats *audit_stats, const LlmAuditDeliveryStats *audit_delivery_stats,
+                         const SensitiveDetectorStats *sensitive_stats) noexcept {
     auto collected = co_await registry_.collect_text(prometheus::CollectOptions{
             .max_output_bytes = kMaxMetricsOutputBytes,
     });
@@ -813,6 +880,10 @@ AiServerMetrics::collect(TokenRateLimiterStats limiter_stats, std::size_t cluste
                        audit_delivery_stats->queue_bytes) ||
          !append_gauge(output, "ai_server_audit_http_endpoints", "Healthy console API audit endpoints.",
                        audit_delivery_stats->endpoint_count))) {
+        co_return std::unexpected(output.error());
+    }
+    if (sensitive_stats && !append_gauge(output, "ai_server_sensitive_filter_endpoints",
+                                         "Healthy sensitive detection endpoints.", sensitive_stats->endpoint_count)) {
         co_return std::unexpected(output.error());
     }
     co_return std::move(*collected);

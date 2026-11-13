@@ -120,6 +120,55 @@ TEST(LlmConfigCodecTest, ParsesModelsWithJavaDefaultsAndAliases) {
     EXPECT_EQ(model.rate_limit->max_tokens_per_window, 1000);
 }
 
+TEST(LlmConfigCodecTest, ParsesSensitiveFilterModes) {
+    using fiber::ai_server::SensitiveFilterMode;
+    const auto parse = [](std::string_view extra) {
+        std::string body = R"({"data":[{"model-name":"chat","providers":["openai"])";
+        if (!extra.empty()) {
+            body.push_back(',');
+            body.append(extra);
+        }
+        body.append(R"(}]})");
+        return parse_models_config(body, "models-md5");
+    };
+
+    auto absent = parse("");
+    ASSERT_TRUE(absent) << absent.error().message;
+    EXPECT_EQ(absent->models[0].sensitive_filter, SensitiveFilterMode::Disable);
+
+    auto null_field = parse(R"("sensitive_filter":null)");
+    ASSERT_TRUE(null_field) << null_field.error().message;
+    EXPECT_EQ(null_field->models[0].sensitive_filter, SensitiveFilterMode::Disable);
+
+    auto empty = parse(R"("sensitive_filter":"")");
+    ASSERT_TRUE(empty) << empty.error().message;
+    EXPECT_EQ(empty->models[0].sensitive_filter, SensitiveFilterMode::Disable);
+
+    auto disable = parse(R"("sensitive_filter":"disable")");
+    ASSERT_TRUE(disable) << disable.error().message;
+    EXPECT_EQ(disable->models[0].sensitive_filter, SensitiveFilterMode::Disable);
+
+    auto dry_run = parse(R"("sensitive_filter":"dry_run")");
+    ASSERT_TRUE(dry_run) << dry_run.error().message;
+    EXPECT_EQ(dry_run->models[0].sensitive_filter, SensitiveFilterMode::DryRun);
+
+    auto block = parse(R"("sensitive_filter":"block")");
+    ASSERT_TRUE(block) << block.error().message;
+    EXPECT_EQ(block->models[0].sensitive_filter, SensitiveFilterMode::Block);
+}
+
+TEST(LlmConfigCodecTest, RejectsInvalidSensitiveFilterValues) {
+    auto wrong_type = parse_models_config(
+            R"({"data":[{"model-name":"chat","providers":["openai"],"sensitive_filter":true}]})", "models-md5");
+    ASSERT_FALSE(wrong_type);
+    EXPECT_EQ(wrong_type.error().field, "data[0].sensitive_filter");
+
+    auto unknown_mode = parse_models_config(
+            R"({"data":[{"model-name":"chat","providers":["openai"],"sensitive_filter":"enforce"}]})", "models-md5");
+    ASSERT_FALSE(unknown_mode);
+    EXPECT_EQ(unknown_mode.error().field, "data[0].sensitive_filter");
+}
+
 TEST(LlmConfigCodecTest, ValidatesDynamicConfigNamesAndRelationships) {
     auto wrong_group = parse_user_group_config(R"({"data":{"name":"other","users":["alice"]}})", "group-md5", "staff");
     ASSERT_FALSE(wrong_group);

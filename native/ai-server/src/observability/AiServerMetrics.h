@@ -1,11 +1,13 @@
 #ifndef FIBER_AI_SERVER_METRICS_H
 #define FIBER_AI_SERVER_METRICS_H
 
+#include "../config/LlmConfigSnapshot.h"
 #include "../limit/TokenRateLimiter.h"
 #include "../protocol/PromptAffinity.h"
 #include "../protocol/ResponsesObservation.h"
 #include "../protocol/TokenUsage.h"
 #include "../provider/ProviderHttpClient.h"
+#include "../sensitive/SensitiveDetector.h"
 
 #include <array>
 #include <atomic>
@@ -13,6 +15,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <optional>
+#include <string_view>
 #include <vector>
 
 #include <fiber/async/Task.h>
@@ -32,6 +35,10 @@
 namespace fiber::ai_server {
 
 struct LlmAuditDeliveryStats;
+
+constexpr std::size_t sensitive_outcome_count() noexcept {
+    return static_cast<std::size_t>(SensitiveDetectOutcome::Count);
+}
 
 enum class RateLimitCheckMetric : std::uint8_t {
     Bypass,
@@ -91,6 +98,12 @@ public:
         void audit_generated() noexcept;
         void audit_generation_failed() noexcept;
         void audit_capture_incomplete() noexcept;
+        // Sensitive filter outcomes are only counted for models configured
+        // dry_run/block; disable never touches these counters (design doc
+        // section 9).
+        void sensitive_filter(LlmWireProtocol protocol, SensitiveFilterMode mode,
+                              SensitiveDetectOutcome outcome) noexcept;
+        void sensitive_filter_latency(LlmWireProtocol protocol, std::chrono::microseconds duration) noexcept;
         void token_usage(std::string_view username, std::string_view provider_name, LlmWireProtocol protocol,
                          const LlmTokenUsage &usage) noexcept;
 
@@ -127,6 +140,8 @@ public:
         prometheus::CounterRef audit_capture_incomplete_;
         std::array<prometheus::CounterRef, 3> token_totals_;
         std::array<prometheus::CounterRef, 2> token_usage_failures_;
+        std::array<prometheus::CounterRef, kProtocolCount * 2 * sensitive_outcome_count()> sensitive_filters_;
+        std::array<prometheus::HistogramRef, kProtocolCount> sensitive_latency_;
         AiServerMetrics *owner_ = nullptr;
     };
 
@@ -140,7 +155,8 @@ public:
     [[nodiscard]] async::Task<common::IoResult<mem::IoBufChain>>
     collect(TokenRateLimiterStats limiter_stats, std::size_t cluster_nodes,
             const log::AppenderStats *audit_stats = nullptr,
-            const LlmAuditDeliveryStats *audit_delivery_stats = nullptr) noexcept;
+            const LlmAuditDeliveryStats *audit_delivery_stats = nullptr,
+            const SensitiveDetectorStats *sensitive_stats = nullptr) noexcept;
 
     void stop_collecting() noexcept;
     [[nodiscard]] async::Task<void> wait_for_idle() noexcept;

@@ -23,6 +23,7 @@ class HttpExchange;
 namespace fiber::ai_server {
 
 class AiServerCatRequest;
+class SensitiveDetectorClient;
 #if !AI_SERVER_AUDIT_HTTP
 class LlmAuditHttpSender;
 #endif
@@ -31,9 +32,11 @@ class LlmRequestHandler {
 public:
     LlmRequestHandler(ProviderHttpClient &provider_client, ProviderRuntimeRegistry &provider_runtime,
                       TokenRateLimitCoordinator &rate_limiters, AiServerMetrics::Worker &metrics,
-                      std::size_t audit_max_record_bytes, LlmAuditHttpSender *audit_http_sender = nullptr) noexcept :
+                      std::size_t audit_max_record_bytes, LlmAuditHttpSender *audit_http_sender = nullptr,
+                      SensitiveDetectorClient *sensitive_detector = nullptr) noexcept :
         provider_client_(&provider_client), provider_runtime_(&provider_runtime), rate_limiters_(&rate_limiters),
-        metrics_(&metrics), audit_max_record_bytes_(audit_max_record_bytes), audit_http_sender_(audit_http_sender) {}
+        metrics_(&metrics), audit_max_record_bytes_(audit_max_record_bytes), audit_http_sender_(audit_http_sender),
+        sensitive_detector_(sensitive_detector) {}
 
     [[nodiscard]] async::Task<void> handle(http::HttpExchange &exchange, LlmWireProtocol protocol,
                                            std::shared_ptr<const LlmConfigSnapshot> config,
@@ -46,6 +49,7 @@ private:
     AiServerMetrics::Worker *metrics_ = nullptr;
     std::size_t audit_max_record_bytes_ = 0;
     LlmAuditHttpSender *audit_http_sender_ = nullptr;
+    SensitiveDetectorClient *sensitive_detector_ = nullptr;
 };
 
 } // namespace fiber::ai_server

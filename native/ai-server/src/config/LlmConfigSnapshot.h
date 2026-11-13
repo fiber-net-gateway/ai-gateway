@@ -99,6 +99,12 @@ struct CompiledModelRateLimitRule {
     std::int64_t max_tokens_per_window = 0;
 };
 
+enum class SensitiveFilterMode : std::uint8_t {
+    Disable,
+    DryRun,
+    Block,
+};
+
 struct ModelDefinition {
     std::string model_name;
     std::vector<std::string> providers;
@@ -106,6 +112,7 @@ struct ModelDefinition {
     std::vector<std::string> allow_user_groups;
     LoadBalanceConfig load_balance;
     std::optional<ModelRateLimitConfig> rate_limit;
+    SensitiveFilterMode sensitive_filter = SensitiveFilterMode::Disable;
 };
 
 struct ModelsConfigSnapshot {
@@ -126,6 +133,7 @@ struct CompiledModelRoute {
     std::vector<std::shared_ptr<const UserGroupSnapshot>> allow_user_groups;
     LoadBalanceConfig load_balance;
     std::optional<CompiledModelRateLimitRule> rate_limit;
+    SensitiveFilterMode sensitive_filter = SensitiveFilterMode::Disable;
 };
 
 class LlmProjectSnapshot {

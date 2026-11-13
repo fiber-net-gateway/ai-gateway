@@ -46,11 +46,19 @@ constexpr std::string_view kAuditBatchBytesKey = "AUDIT_HTTP_BATCH_MAX_BYTES";
 constexpr std::string_view kAuditFlushIntervalKey = "AUDIT_HTTP_FLUSH_INTERVAL_MS";
 constexpr std::string_view kAuditConnectTimeoutKey = "AUDIT_HTTP_CONNECT_TIMEOUT_MS";
 constexpr std::string_view kAuditRequestTimeoutKey = "AUDIT_HTTP_REQUEST_TIMEOUT_MS";
+constexpr std::string_view kSensitiveAppServiceKey = "SENSITIVE_APP_SERVICE";
+constexpr std::string_view kSensitiveAppGroupKey = "SENSITIVE_APP_GROUP";
+constexpr std::string_view kSensitiveAppPathKey = "SENSITIVE_APP_PATH";
+constexpr std::string_view kSensitiveAppTokenKey = "SENSITIVE_APP_TOKEN";
+constexpr std::string_view kSensitiveAppConnectTimeoutKey = "SENSITIVE_APP_CONNECT_TIMEOUT_MS";
+constexpr std::string_view kSensitiveAppTimeoutKey = "SENSITIVE_APP_TIMEOUT_MS";
+constexpr std::string_view kSensitiveAppMaxTextBytesKey = "SENSITIVE_APP_MAX_TEXT_BYTES";
+constexpr std::string_view kSensitiveAppMaxIdleConnectionsKey = "SENSITIVE_APP_MAX_IDLE_CONNECTIONS";
 constexpr std::string_view kPoolMaxIdlePerGroupKey = "AI_SERVER_POOL_MAX_IDLE_PER_GROUP";
 constexpr std::string_view kPoolMaxIdleTotalKey = "AI_SERVER_POOL_MAX_IDLE_TOTAL";
 constexpr std::string_view kPoolIdleTimeoutKey = "AI_SERVER_POOL_IDLE_TIMEOUT_MS";
 
-constexpr std::array<std::string_view, 33> kKnownKeys = {
+constexpr std::array<std::string_view, 41> kKnownKeys = {
         kListenAddressKey,
         kListenPortKey,
         kInitialConfigTimeoutKey,
@@ -81,6 +89,14 @@ constexpr std::array<std::string_view, 33> kKnownKeys = {
         kAuditFlushIntervalKey,
         kAuditConnectTimeoutKey,
         kAuditRequestTimeoutKey,
+        kSensitiveAppServiceKey,
+        kSensitiveAppGroupKey,
+        kSensitiveAppPathKey,
+        kSensitiveAppTokenKey,
+        kSensitiveAppConnectTimeoutKey,
+        kSensitiveAppTimeoutKey,
+        kSensitiveAppMaxTextBytesKey,
+        kSensitiveAppMaxIdleConnectionsKey,
         kPoolMaxIdlePerGroupKey,
         kPoolMaxIdleTotalKey,
         kPoolIdleTimeoutKey,
@@ -473,7 +489,7 @@ apply_entry(const EnvEntry &entry, net::IpAddress &listen_ip, std::uint16_t &lis
             std::string &service_name, std::string &service_group, std::string &zone, std::string &cluster,
             cat::CatClientConfigParams &cat_params, bool &cat_setting_present,
             nacos::NacosClientConfigParams &nacos_params, FieldLines &field_lines, std::string &logging_config_path,
-            ProviderPoolOptions &pool_options
+            ProviderPoolOptions &pool_options, SensitiveAppSettings &sensitive_app
 #if AI_SERVER_AUDIT_HTTP
             ,
             LlmAuditDeliveryOptions &audit_options
@@ -729,6 +745,69 @@ apply_entry(const EnvEntry &entry, net::IpAddress &listen_ip, std::uint16_t &lis
     }
 #endif
 
+    if (entry.key == kSensitiveAppServiceKey || entry.key == kSensitiveAppGroupKey) {
+        if (entry.value.empty() || entry.value.size() > 256 ||
+            std::ranges::any_of(entry.value, [](unsigned char ch) { return std::isspace(ch) != 0; })) {
+            return std::unexpected(make_error(AiServerConfigErrorCode::InvalidValue, entry.line, entry.key,
+                                              "expected 1 through 256 non-whitespace bytes"));
+        }
+        if (entry.key == kSensitiveAppServiceKey) {
+            sensitive_app.service = entry.value;
+        } else {
+            sensitive_app.group = entry.value;
+        }
+        return {};
+    }
+    if (entry.key == kSensitiveAppPathKey) {
+        if (entry.value.size() < 1 || entry.value.size() > 256 || !entry.value.starts_with('/') ||
+            std::ranges::any_of(entry.value, [](unsigned char ch) { return std::isspace(ch) != 0; })) {
+            return std::unexpected(make_error(AiServerConfigErrorCode::InvalidValue, entry.line, entry.key,
+                                              "expected an absolute path of 1 through 256 non-whitespace bytes"));
+        }
+        sensitive_app.path = entry.value;
+        return {};
+    }
+    if (entry.key == kSensitiveAppTokenKey) {
+        if (!entry.value.empty() &&
+            (entry.value.size() > 4096 ||
+             std::ranges::any_of(entry.value, [](unsigned char ch) { return std::isspace(ch) != 0; }))) {
+            return std::unexpected(make_error(AiServerConfigErrorCode::InvalidValue, entry.line, entry.key,
+                                              "expected at most 4096 non-whitespace bytes"));
+        }
+        sensitive_app.token = entry.value;
+        return {};
+    }
+    if (entry.key == kSensitiveAppConnectTimeoutKey || entry.key == kSensitiveAppTimeoutKey) {
+        std::chrono::milliseconds parsed;
+        const std::chrono::milliseconds maximum = entry.key == kSensitiveAppConnectTimeoutKey
+                                                          ? std::chrono::milliseconds(60000)
+                                                          : std::chrono::milliseconds(300000);
+        if (!parse_milliseconds(entry.value, parsed) || parsed < std::chrono::milliseconds(1) || parsed > maximum) {
+            return std::unexpected(make_error(AiServerConfigErrorCode::InvalidValue, entry.line, entry.key,
+                                              "expected 1 millisecond through the configured maximum"));
+        }
+        if (entry.key == kSensitiveAppConnectTimeoutKey) {
+            sensitive_app.connect_timeout = parsed;
+        } else {
+            sensitive_app.request_timeout = parsed;
+        }
+        return {};
+    }
+    if (entry.key == kSensitiveAppMaxTextBytesKey) {
+        if (!parse_size(entry.value, 1024, 16 * 1024 * 1024, sensitive_app.max_text_bytes)) {
+            return std::unexpected(make_error(AiServerConfigErrorCode::InvalidValue, entry.line, entry.key,
+                                              "expected 1024 through 16777216 bytes"));
+        }
+        return {};
+    }
+    if (entry.key == kSensitiveAppMaxIdleConnectionsKey) {
+        if (!parse_size(entry.value, 0, 1024, sensitive_app.max_idle_connections)) {
+            return std::unexpected(make_error(AiServerConfigErrorCode::InvalidValue, entry.line, entry.key,
+                                              "expected 0 through 1024 connections"));
+        }
+        return {};
+    }
+
     return std::unexpected(
             make_error(AiServerConfigErrorCode::UnknownKey, entry.line, entry.key, "unknown ai-server setting"));
 }
@@ -808,7 +887,7 @@ AiServerConfig::AiServerConfig(net::SocketAddress listen_address, nacos::NacosCl
                                std::optional<net::LocalIpv4Selection> detected_local_ipv4, std::string service_name,
                                std::string service_group, std::string zone, std::string cluster,
                                std::optional<cat::CatClientConfig> cat_config, std::string logging_config_path,
-                               ProviderPoolOptions provider_pool
+                               ProviderPoolOptions provider_pool, SensitiveAppSettings sensitive_app
 #if AI_SERVER_AUDIT_HTTP
                                ,
                                LlmAuditDeliveryOptions audit_delivery_options
@@ -819,7 +898,7 @@ AiServerConfig::AiServerConfig(net::SocketAddress listen_address, nacos::NacosCl
     detected_local_ipv4_(std::move(detected_local_ipv4)), service_name_(std::move(service_name)),
     service_group_(std::move(service_group)), zone_(std::move(zone)), cluster_(std::move(cluster)),
     cat_config_(std::move(cat_config)), logging_config_path_(std::move(logging_config_path)),
-    provider_pool_(provider_pool)
+    provider_pool_(provider_pool), sensitive_app_(std::move(sensitive_app))
 #if AI_SERVER_AUDIT_HTTP
     ,
     audit_delivery_options_(std::move(audit_delivery_options))
@@ -891,6 +970,7 @@ std::expected<AiServerConfig, AiServerConfigError> AiServerConfig::load_from_str
     FieldLines field_lines;
     std::string logging_config_path;
     ProviderPoolOptions pool_options;
+    SensitiveAppSettings sensitive_app;
 #if AI_SERVER_AUDIT_HTTP
     LlmAuditDeliveryOptions audit_options;
     audit_options.instance_id = "fiber-ai-server";
@@ -898,7 +978,7 @@ std::expected<AiServerConfig, AiServerConfigError> AiServerConfig::load_from_str
     for (const EnvEntry &entry: *entries) {
         auto result = apply_entry(entry, listen_ip, listen_port, initial_config_timeout, advertise_address,
                                   service_name, service_group, zone, cluster, cat_params, cat_setting_present,
-                                  nacos_params, field_lines, logging_config_path, pool_options
+                                  nacos_params, field_lines, logging_config_path, pool_options, sensitive_app
 #if AI_SERVER_AUDIT_HTTP
                                   ,
                                   audit_options
@@ -963,9 +1043,9 @@ std::expected<AiServerConfig, AiServerConfigError> AiServerConfig::load_from_str
     return AiServerConfig(net::SocketAddress(listen_ip, listen_port), std::move(*nacos_config), initial_config_timeout,
                           *advertise_address, std::move(detected_local_ipv4), std::move(service_name),
                           std::move(service_group), std::move(zone), std::move(cluster), std::move(cat_config),
-                          std::move(logging_config_path), pool_options
+                          std::move(logging_config_path), pool_options, std::move(sensitive_app)
 #if AI_SERVER_AUDIT_HTTP
-                          ,
+                                                                                ,
                           std::move(audit_options)
 #endif
     );

@@ -62,6 +62,7 @@
 #include "provider/ProviderHttpClient.h"
 #include "provider/ProviderRuntime.h"
 #include "routing/ProviderRouteKey.h"
+#include "sensitive/SensitiveDetectorClient.h"
 #include "server/LlmRequestHandler.h"
 #include "server/TokenRateLimitHttpHandler.h"
 
@@ -142,6 +143,30 @@ struct RawHttpResponse {
 struct FixturePorts {
     std::uint16_t entry = 0;
     std::uint16_t provider = 0;
+    std::uint16_t detector = 0;
+};
+
+// Scripted reply of the loopback sensitive-information detector.
+struct DetectorReply {
+    int status = 200;
+    std::string body = R"({"sensitive":false})";
+    std::chrono::milliseconds delay{0};
+    bool abort = false;
+};
+
+struct ObservedDetectorRequest {
+    std::string path;
+    std::string authorization;
+    std::string body;
+};
+
+struct SensitiveFixtureOptions {
+    fiber::ai_server::SensitiveFilterMode mode = fiber::ai_server::SensitiveFilterMode::Disable;
+    std::vector<DetectorReply> replies;
+    // false keeps the endpoint table empty (no_endpoint outcome path).
+    bool register_endpoints = true;
+    std::chrono::milliseconds request_timeout{2000};
+    std::size_t max_text_bytes = 1024 * 1024;
 };
 
 fiber::common::IoResult<std::uint16_t> bound_port(int fd) noexcept {
@@ -504,17 +529,31 @@ public:
     ProxyFixture(fiber::event::EventLoopGroup &group, std::vector<MockReply> replies, bool fail_settle,
                  bool service_rendezvous, std::size_t audit_max_record_bytes, bool enable_cat,
                  fiber::ai_server::WorkerDnsService::Options dns_options, bool primary_dns_timeout,
-                 bool fallback_enabled) :
+                 bool fallback_enabled, SensitiveFixtureOptions sensitive = {}) :
         group_(&group), replies_(std::move(replies)), fail_settle_(fail_settle),
         service_rendezvous_(service_rendezvous), audit_max_record_bytes_(audit_max_record_bytes),
         enable_cat_(enable_cat), primary_dns_timeout_(primary_dns_timeout), fallback_enabled_(fallback_enabled),
-        rate_limiters_(1), remote_client_(group), coordinator_(rate_limiters_, ring_, remote_client_),
+        sensitive_mode_(sensitive.mode), sensitive_replies_(std::move(sensitive.replies)),
+        sensitive_register_endpoints_(sensitive.register_endpoints), rate_limiters_(1), remote_client_(group),
+        coordinator_(rate_limiters_, ring_, remote_client_),
         connections_(group, dns_cache_, fiber::ai_server::ProviderPoolOptions{}, std::move(dns_options)),
-        provider_client_(connections_), metrics_(group), cat_collector_(group.at(0)),
+        provider_client_(connections_), metrics_(group),
+        sensitive_detector_(sensitive.mode != fiber::ai_server::SensitiveFilterMode::Disable
+                                    ? std::make_unique<fiber::ai_server::SensitiveDetectorClient>(
+                                              group,
+                                              fiber::ai_server::SensitiveDetectorOptions{
+                                                      .token = "detector-loopback-token",
+                                                      .request_timeout = sensitive.request_timeout,
+                                                      .max_text_bytes = sensitive.max_text_bytes,
+                                              })
+                                    : nullptr),
+        cat_collector_(group.at(0)),
         provider_server_(group.at(0),
                          [this](fiber::http::HttpExchange &exchange) { return handle_provider(exchange); }),
         failing_provider_server_(
                 group.at(0), [this](fiber::http::HttpExchange &exchange) { return handle_failing_provider(exchange); }),
+        detector_server_(group.at(0),
+                         [this](fiber::http::HttpExchange &exchange) { return handle_detector(exchange); }),
         entry_server_(group.at(0), [this](fiber::http::HttpExchange &exchange) { return handle_entry(exchange); }) {}
 
     ~ProxyFixture() = default;
@@ -539,6 +578,11 @@ public:
         // that loop so shutdown() can release it inline.
         dns_cache_initialized_ = dns_cache_.init(fiber::event::EventLoop::current());
         if (!dns_cache_initialized_ || !co_await connections_.init()) {
+            promise->set_value(ports);
+            co_return;
+        }
+        if (sensitive_detector_ && !sensitive_detector_->init()) {
+            co_await connections_.shutdown();
             promise->set_value(ports);
             co_return;
         }
@@ -575,6 +619,29 @@ public:
                 co_return;
             }
             failing_provider_port = *failed_port;
+        }
+        if (sensitive_detector_) {
+            auto detector_bound = bind_http1(detector_server_, address);
+            if (!detector_bound) {
+                promise->set_value(ports);
+                co_return;
+            }
+            detector_endpoint_ = *detector_bound;
+            auto detector_port = bound_port(detector_endpoint_->listener_fd());
+            if (!detector_port) {
+                promise->set_value(ports);
+                co_return;
+            }
+            ports.detector = *detector_port;
+            fiber::async::spawn([this]() -> fiber::async::DetachedTask { co_await detector_server_.serve(); });
+            if (sensitive_register_endpoints_) {
+                fiber::tests::ServiceInfoTestData detector_data;
+                detector_data.name = "sensitive-app.app";
+                detector_data.group_name = "DEFAULT_GROUP";
+                detector_data.checksum = "detector-v1";
+                detector_data.hosts = {make_service_instance("detector-1", ports.detector)};
+                sensitive_detector_->update_endpoints(fiber::tests::make_service_info(std::move(detector_data)));
+            }
         }
 #if AI_SERVER_AUDIT_HTTP
         audit_sender_ = std::make_unique<fiber::ai_server::LlmAuditHttpSender>(
@@ -629,11 +696,15 @@ public:
     fiber::async::DetachedTask shutdown(std::promise<void> *promise) noexcept {
         release_provider();
         provider_server_.stop();
+        detector_server_.stop();
         if (service_rendezvous_) {
             failing_provider_server_.stop();
         }
         if (initialized_) {
             co_await coordinator_.shutdown();
+            if (sensitive_detector_) {
+                co_await sensitive_detector_->shutdown();
+            }
             co_await connections_.shutdown();
             initialized_ = false;
         }
@@ -644,6 +715,7 @@ public:
         entry_server_.stop();
         co_await entry_server_.stop_and_wait();
         co_await provider_server_.stop_and_wait();
+        co_await detector_server_.stop_and_wait();
         if (service_rendezvous_) {
             co_await failing_provider_server_.stop_and_wait();
         }
@@ -669,7 +741,13 @@ public:
     fiber::async::DetachedTask
     collect_settlement_metrics(std::promise<fiber::common::IoResult<std::string>> *promise) noexcept {
         co_await coordinator_.shutdown();
-        auto collected = co_await metrics_.collect(rate_limiters_.stats(), 1);
+        const fiber::ai_server::SensitiveDetectorStats *sensitive_stats = nullptr;
+        fiber::ai_server::SensitiveDetectorStats stats;
+        if (sensitive_detector_) {
+            stats = sensitive_detector_->stats();
+            sensitive_stats = &stats;
+        }
+        auto collected = co_await metrics_.collect(rate_limiters_.stats(), 1, nullptr, nullptr, sensitive_stats);
         if (!collected) {
             promise->set_value(std::unexpected(collected.error()));
         } else {
@@ -680,6 +758,11 @@ public:
     std::vector<ObservedProviderRequest> observed() const {
         std::lock_guard lock(mutex_);
         return observed_;
+    }
+
+    std::vector<ObservedDetectorRequest> observed_detector() const {
+        std::lock_guard lock(mutex_);
+        return observed_detector_;
     }
 
     std::vector<ObservedRateLimitRequest> observed_rate_limits() const {
@@ -930,6 +1013,7 @@ private:
         }
         route.load_balance.max_primary_attempts = 1;
         route.load_balance.fallback_enabled = fallback_enabled_;
+        route.sensitive_filter = sensitive_mode_;
         route.rate_limit = CompiledModelRateLimitRule{
                 .revision = 17,
                 .window_duration_millis = 60'000,
@@ -1052,6 +1136,48 @@ private:
         co_return;
     }
 
+    fiber::async::Task<void> handle_detector(fiber::http::HttpExchange &exchange) noexcept {
+        auto body = co_await read_body(exchange);
+        if (!body) {
+            co_return;
+        }
+        DetectorReply reply;
+        {
+            std::lock_guard lock(mutex_);
+            observed_detector_.push_back(ObservedDetectorRequest{
+                    .path = std::string(exchange.uri().path),
+                    .authorization = std::string(exchange.request_headers().get("authorization")),
+                    .body = std::move(*body),
+            });
+            if (detector_reply_index_ < sensitive_replies_.size()) {
+                reply = sensitive_replies_[detector_reply_index_++];
+            }
+        }
+        if (reply.delay > std::chrono::milliseconds::zero()) {
+            co_await fiber::async::sleep(reply.delay);
+        }
+        if (reply.abort) {
+            (void) exchange.abort(fiber::common::IoErr::Canceled);
+            co_return;
+        }
+        fiber::http::HttpHeaders headers(exchange.pool());
+        headers.set("Content-Type", "application/json");
+        auto sent = co_await exchange.send_header({
+                .kind = fiber::http::OutgoingHeaderKind::Final,
+                .status_code = reply.status,
+                .headers = &headers,
+                .body = fiber::http::HttpBodySpec::ContentLength(reply.body.size()),
+                .end_stream = reply.body.empty(),
+        });
+        if (!sent) {
+            co_return;
+        }
+        if (!reply.body.empty()) {
+            (void) co_await exchange.write_all(reinterpret_cast<const std::uint8_t *>(reply.body.data()),
+                                               reply.body.size(), true);
+        }
+    }
+
     fiber::async::Task<void> handle_entry(fiber::http::HttpExchange &exchange) noexcept {
         fiber::ai_server::AiServerCatRequest cat_request(exchange, cat_client_.get());
         if (exchange.uri().path == "/internal/llm/rate-limit/check") {
@@ -1101,8 +1227,12 @@ private:
 #if AI_SERVER_AUDIT_HTTP
                                   ,
                                   audit_sender_.get()
+#else
+                                  ,
+                                  nullptr
 #endif
-        );
+                                          ,
+                                  sensitive_detector_.get());
         co_await handler.handle(exchange, protocol, config_, &cat_request);
         metrics.request_finished(protocol, exchange.response_stats(),
                                  std::chrono::duration_cast<std::chrono::microseconds>(
@@ -1132,6 +1262,9 @@ private:
     bool enable_cat_ = false;
     bool primary_dns_timeout_ = false;
     bool fallback_enabled_ = true;
+    fiber::ai_server::SensitiveFilterMode sensitive_mode_ = fiber::ai_server::SensitiveFilterMode::Disable;
+    std::vector<DetectorReply> sensitive_replies_;
+    bool sensitive_register_endpoints_ = true;
     std::string rendezvous_route_key_;
     std::unique_ptr<fiber::cat::CatClient> cat_client_;
     fiber::ai_server::TokenRateLimitService rate_limiters_;
@@ -1142,15 +1275,20 @@ private:
     fiber::ai_server::ProviderConnectionManager connections_;
     fiber::ai_server::ProviderHttpClient provider_client_;
     AiServerMetrics metrics_;
+    std::unique_ptr<fiber::ai_server::SensitiveDetectorClient> sensitive_detector_;
+    std::vector<ObservedDetectorRequest> observed_detector_;
+    std::size_t detector_reply_index_ = 0;
     fiber::ai_server::ProviderRuntimeRegistry runtime_;
     std::shared_ptr<const LlmConfigSnapshot> config_;
     fiber::net::TcpListener cat_collector_;
     fiber::async::WaitGroup cat_collector_tasks_;
     fiber::http::Server provider_server_;
     fiber::http::Server failing_provider_server_;
+    fiber::http::Server detector_server_;
     fiber::http::Server entry_server_;
     fiber::http::Http1Endpoint *provider_endpoint_ = nullptr;
     fiber::http::Http1Endpoint *failing_provider_endpoint_ = nullptr;
+    fiber::http::Http1Endpoint *detector_endpoint_ = nullptr;
     fiber::http::Http1Endpoint *entry_endpoint_ = nullptr;
     bool initialized_ = false;
     bool dns_cache_initialized_ = false;
@@ -1161,7 +1299,8 @@ public:
     explicit FixtureHarness(std::vector<MockReply> replies, bool fail_settle = false, bool service_rendezvous = false,
                             std::size_t audit_max_record_bytes = fiber::ai_server::kDefaultLlmAuditMaxRecordBytes,
                             bool enable_cat = false, fiber::ai_server::WorkerDnsService::Options dns_options = {},
-                            bool primary_dns_timeout = false, bool fallback_enabled = true) {
+                            bool primary_dns_timeout = false, bool fallback_enabled = true,
+                            SensitiveFixtureOptions sensitive = {}) {
         fiber::log::LoggerManager::global().shutdown();
         char path[] = "/tmp/fiber-llm-audit-XXXXXX";
         const int fd = ::mkstemp(path);
@@ -1213,7 +1352,7 @@ public:
         logging_started_ = true;
         fixture_ = std::make_unique<ProxyFixture>(group_, std::move(replies), fail_settle, service_rendezvous,
                                                   audit_max_record_bytes, enable_cat, std::move(dns_options),
-                                                  primary_dns_timeout, fallback_enabled);
+                                                  primary_dns_timeout, fallback_enabled, std::move(sensitive));
         group_.start();
         groups_started_ = true;
         std::promise<FixturePorts> promise;
@@ -1252,6 +1391,19 @@ public:
     [[nodiscard]] std::uint16_t entry_port() const noexcept { return ports_.entry; }
 
     [[nodiscard]] std::vector<ObservedProviderRequest> observed() const { return fixture_->observed(); }
+    [[nodiscard]] std::vector<ObservedDetectorRequest> observed_detector() const {
+        return fixture_->observed_detector();
+    }
+
+    [[nodiscard]] bool wait_for_detector_calls(std::size_t count) const {
+        for (std::size_t i = 0; i < 5000; ++i) {
+            if (fixture_->observed_detector().size() >= count) {
+                return true;
+            }
+            std::this_thread::sleep_for(1ms);
+        }
+        return false;
+    }
     [[nodiscard]] std::vector<ObservedRateLimitRequest> observed_rate_limits() const {
         return fixture_->observed_rate_limits();
     }

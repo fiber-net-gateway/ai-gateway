@@ -15,6 +15,8 @@
 #include "../provider/ProviderErrorClassifier.h"
 #include "../routing/ModelAuthorization.h"
 #include "../routing/ProviderRouteKey.h"
+#include "../sensitive/SensitiveDetectorClient.h"
+#include "../sensitive/SensitiveTextExtractor.h"
 
 #include <algorithm>
 #include <array>
@@ -974,6 +976,39 @@ public:
 
     void rate_limit_error() noexcept { rate_limit_result_ = "error"; }
 
+    // Records the sensitive filter decision (design doc section 9). Only label
+    // names and counts are retained; never hit text, coordinates or
+    // replacements. SensitiveFilterMode::Disable never reaches this call.
+    void sensitive(SensitiveFilterMode mode, SensitiveDetectOutcome outcome, std::size_t hit_count,
+                   std::string_view labels, std::string_view rule_version) noexcept {
+        sensitive_mode_ = mode == SensitiveFilterMode::DryRun ? std::string_view("dry_run") : std::string_view("block");
+        switch (outcome) {
+            case SensitiveDetectOutcome::Allowed:
+                sensitive_outcome_ = "allowed";
+                break;
+            case SensitiveDetectOutcome::Blocked:
+                sensitive_outcome_ = "blocked";
+                break;
+            case SensitiveDetectOutcome::Error:
+                sensitive_outcome_ = "error";
+                break;
+            case SensitiveDetectOutcome::NoEndpoint:
+                sensitive_outcome_ = "no_endpoint";
+                break;
+            case SensitiveDetectOutcome::Oversize:
+                sensitive_outcome_ = "oversize";
+                break;
+            case SensitiveDetectOutcome::Count:
+                sensitive_outcome_ = "error";
+                break;
+        }
+        sensitive_hits_ = hit_count;
+        sensitive_labels_.assign(labels);
+        sensitive_rule_version_.assign(rule_version);
+    }
+
+    [[nodiscard]] std::string_view request_id() const noexcept { return request_id_; }
+
     [[nodiscard]] cat::Transaction start_provider_transaction(const ResolvedProviderAttempt &attempt) noexcept {
         if (!cat_transaction_ || !cat_transaction_->valid()) {
             return {};
@@ -1275,6 +1310,24 @@ private:
         }
         json.field("attempts_json", attempts_json);
         json.field("rate_limit_json", rate_limit_json);
+        if (!sensitive_outcome_.empty()) {
+            json.key("sensitive_filter");
+            json.object_open();
+            json.field("mode", sensitive_mode_);
+            json.field("outcome", sensitive_outcome_);
+            json.field("hits", static_cast<std::int64_t>(sensitive_hits_));
+            if (sensitive_rule_version_.empty()) {
+                json.null_field("rule_version");
+            } else {
+                json.field("rule_version", sensitive_rule_version_.view());
+            }
+            if (sensitive_labels_.empty()) {
+                json.null_field("labels");
+            } else {
+                json.field("labels", sensitive_labels_.view());
+            }
+            json.object_close();
+        }
         json.field("user_agent", exchange_->header("user-agent"));
         json.field("host", exchange_->header("host"));
         json.field("real_ip", exchange_->header("x-real-ip"));
@@ -1327,6 +1380,24 @@ private:
         json.field("tool_count", static_cast<std::int64_t>(tools_count_));
         json.field("request_body_bytes", static_cast<std::int64_t>(body_size_));
         json.field("response_body_bytes", static_cast<std::int64_t>(response.body_bytes_sent));
+        if (!sensitive_outcome_.empty()) {
+            json.key("sensitive_filter");
+            json.object_open();
+            json.field("mode", sensitive_mode_);
+            json.field("outcome", sensitive_outcome_);
+            json.field("hits", static_cast<std::int64_t>(sensitive_hits_));
+            if (sensitive_rule_version_.empty()) {
+                json.null_field("rule_version");
+            } else {
+                json.field("rule_version", sensitive_rule_version_.view());
+            }
+            if (sensitive_labels_.empty()) {
+                json.null_field("labels");
+            } else {
+                json.field("labels", sensitive_labels_.view());
+            }
+            json.object_close();
+        }
         json.object_close();
         return json.good();
     }
@@ -1393,6 +1464,11 @@ private:
     std::string_view auth_reason_name_;
     std::string_view authz_result_ = "unknown";
     std::string_view rate_limit_result_ = "unknown";
+    std::string_view sensitive_mode_;
+    std::string_view sensitive_outcome_;
+    FixedAuditText<SensitiveDetectResult::kMaxLabelBytes> sensitive_labels_;
+    FixedAuditText<SensitiveDetectResult::kMaxRuleVersionBytes> sensitive_rule_version_;
+    std::size_t sensitive_hits_ = 0;
     std::string_view capture_error_;
     int auth_reason_ = -1;
     std::size_t body_size_ = 0;
@@ -2496,6 +2572,58 @@ async::Task<void> LlmRequestHandler::handle(http::HttpExchange &exchange, LlmWir
         (void) cat_request->set_root_model_name(authorized->model_name);
     }
     audit.model(requested_model, authorized->model_name);
+
+    // Sensitive information detection (design doc section 2): after model
+    // authorization, before the distributed rate limit, so blocked requests
+    // consume no ticket. Scans the original body; rewrites happen later.
+    if (sensitive_detector_ != nullptr && authorized->route->sensitive_filter != SensitiveFilterMode::Disable) {
+        const SensitiveFilterMode sensitive_mode = authorized->route->sensitive_filter;
+        SensitiveDetectResult verdict;
+        SensitiveDetectOutcome outcome = SensitiveDetectOutcome::Error;
+        SensitiveTextExtraction extraction;
+        const mem::IoBuf &sensitive_body = parsed->raw_body();
+        const std::string_view sensitive_body_view(reinterpret_cast<const char *>(sensitive_body.readable_data()),
+                                                   sensitive_body.readable());
+        if (extract_sensitive_texts(protocol, sensitive_body_view, exchange.pool(),
+                                    sensitive_detector_->options().max_text_segments,
+                                    sensitive_detector_->options().max_text_bytes, extraction) &&
+            extraction.segment_count != 0) {
+            if (extraction.total_bytes > sensitive_detector_->options().max_text_bytes) {
+                // Never truncate: truncation would void the block guarantee.
+                outcome = SensitiveDetectOutcome::Oversize;
+            } else {
+                SensitiveDetectMeta meta{
+                        .user = authenticated->principal().username(),
+                        .user_agent = exchange.header("user-agent"),
+                        .request_id = audit.request_id(),
+                };
+                const auto sensitive_started = event::EventLoop::current().now();
+                verdict = co_await sensitive_detector_->detect(extraction, meta, exchange.pool());
+                metrics_->sensitive_filter_latency(protocol,
+                                                   std::chrono::duration_cast<std::chrono::microseconds>(
+                                                           event::EventLoop::current().now() - sensitive_started));
+                outcome = verdict.outcome;
+            }
+        } else if (extraction.segment_count == 0 && extraction.segments != nullptr) {
+            outcome = SensitiveDetectOutcome::Allowed;
+        }
+        if (verdict.sensitive && sensitive_mode == SensitiveFilterMode::Block &&
+            outcome == SensitiveDetectOutcome::Allowed) {
+            outcome = SensitiveDetectOutcome::Blocked;
+        }
+        audit.sensitive(sensitive_mode, outcome, verdict.hit_count, verdict.labels_view(), verdict.rule_version_view());
+        metrics_->sensitive_filter(protocol, sensitive_mode, outcome);
+        if (outcome == SensitiveDetectOutcome::Blocked) {
+            co_await send_error(exchange, cat_request, protocol,
+                                LlmError{
+                                        .status_code = 400,
+                                        .code = "sensitive_information_detected",
+                                        .type = "invalid_request_error",
+                                        .message = "request blocked by sensitive information filter",
+                                });
+            co_return;
+        }
+    }
 
     auto route_key =
             build_provider_route_key(protocol, authenticated->principal().username(), authorized->model_name, routing);

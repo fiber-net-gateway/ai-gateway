@@ -126,7 +126,9 @@ private:
                     std::size_t audit_max_record_bytes, log::AppenderId audit_appender_id,
                     std::unique_ptr<nacos::NacosClient> nacos_client,
                     std::unique_ptr<nacos::ConfigService> config_service,
-                    std::unique_ptr<nacos::NamingService> naming_service) noexcept;
+                    std::unique_ptr<nacos::NamingService> naming_service,
+                    SensitiveDetectorOptions sensitive_detector_options, std::string sensitive_app_service,
+                    std::string sensitive_app_group) noexcept;
 
     [[nodiscard]] async::DetachedTask start_nacos() noexcept;
     [[nodiscard]] async::DetachedTask start_cat() noexcept;
@@ -139,6 +141,8 @@ private:
     [[nodiscard]] async::Task<void> fail_start() noexcept;
     static void on_console_api_update(void *context,
                                       const nacos::SubscriptionResult<nacos::ServiceInfo> &result) noexcept;
+    static void on_sensitive_app_update(void *context,
+                                        const nacos::SubscriptionResult<nacos::ServiceInfo> &result) noexcept;
     static void leak_dns(RuntimeDns &dns) noexcept;
 
     event::EventLoop *accept_loop_ = nullptr;
@@ -156,6 +160,9 @@ private:
     std::unique_ptr<LlmAuditHttpSender> audit_sender_;
 #endif
     nacos::Subscription<nacos::ServiceInfo> console_api_subscription_;
+    nacos::Subscription<nacos::ServiceInfo> sensitive_app_subscription_;
+    std::string sensitive_app_service_;
+    std::string sensitive_app_group_;
     LlmConfigManager config_manager_;
     RuntimeDns dns_;
     AiServer server_;

@@ -74,6 +74,18 @@ common::IoResult<std::uint16_t> bound_port(int fd) noexcept {
     return address.port();
 }
 
+SensitiveDetectorOptions sensitive_detector_options(const AiServerConfig &config) noexcept {
+    const SensitiveAppSettings &settings = config.sensitive_app();
+    return SensitiveDetectorOptions{
+            .path = settings.path,
+            .token = settings.token,
+            .connect_timeout = settings.connect_timeout,
+            .request_timeout = settings.request_timeout,
+            .max_text_bytes = settings.max_text_bytes,
+            .max_idle_connections_per_group = settings.max_idle_connections,
+    };
+}
+
 } // namespace
 
 std::expected<std::unique_ptr<AiServerRuntime>, AiServerRuntimeError>
@@ -166,7 +178,9 @@ AiServerRuntime::create(event::EventLoop &accept_loop, event::EventLoop &nacos_l
 #if AI_SERVER_AUDIT_HTTP
             std::move(audit_sender),
 #endif
-            audit_max_record_bytes, audit_appender_id, std::move(*client), std::move(*service), std::move(*naming)));
+            audit_max_record_bytes, audit_appender_id, std::move(*client), std::move(*service), std::move(*naming),
+            sensitive_detector_options(config), std::string(config.sensitive_app().service),
+            std::string(config.sensitive_app().group)));
     if (!runtime) {
         leak_dns(dns);
         return std::unexpected(AiServerRuntimeError{
@@ -200,7 +214,9 @@ AiServerRuntime::AiServerRuntime(event::EventLoop &accept_loop, event::EventLoop
                                  std::size_t audit_max_record_bytes, log::AppenderId audit_appender_id,
                                  std::unique_ptr<nacos::NacosClient> nacos_client,
                                  std::unique_ptr<nacos::ConfigService> config_service,
-                                 std::unique_ptr<nacos::NamingService> naming_service) noexcept :
+                                 std::unique_ptr<nacos::NamingService> naming_service,
+                                 SensitiveDetectorOptions sensitive_detector_options, std::string sensitive_app_service,
+                                 std::string sensitive_app_group) noexcept :
     accept_loop_(&accept_loop), nacos_loop_(&nacos_loop), cat_loop_(&cat_loop),
     listen_address_(std::move(listen_address)), listen_options_(std::move(listen_options)),
     initial_config_timeout_(initial_config_timeout), advertise_address_(std::move(advertise_address)),
@@ -209,14 +225,16 @@ AiServerRuntime::AiServerRuntime(event::EventLoop &accept_loop, event::EventLoop
 #if AI_SERVER_AUDIT_HTTP
     audit_sender_(std::move(audit_sender)),
 #endif
+    sensitive_app_service_(std::move(sensitive_app_service)), sensitive_app_group_(std::move(sensitive_app_group)),
     config_manager_(nacos_loop, *config_service_, *naming_service_), dns_(std::move(dns)),
     server_(accept_loop, http_workers, *dns_.cache, provider_pool, cat_client_.get(), audit_max_record_bytes,
-            audit_appender_id
+            audit_appender_id,
 #if AI_SERVER_AUDIT_HTTP
-            ,
-            audit_sender_.get()
+            audit_sender_.get(),
+#else
+            nullptr,
 #endif
-                    ),
+            std::move(sensitive_detector_options)),
     rate_limit_membership_(nacos_loop, *naming_service_, server_.rate_limit_ring(), std::move(service_name),
                            std::move(service_group), std::move(nacos_cluster)) {
     FIBER_ASSERT(nacos_client_ != nullptr);
@@ -315,9 +333,22 @@ async::DetachedTask AiServerRuntime::start_nacos() noexcept {
         }
     }
 #endif
+    {
+        auto subscription = naming_service_->subscribe(sensitive_app_service_, sensitive_app_group_,
+                                                       &AiServerRuntime::on_sensitive_app_update, this);
+        if (subscription) {
+            sensitive_app_subscription_ = std::move(*subscription);
+            LOG(LOG_LIFECYCLE, INFO) << "subscribed to sensitive-app detection endpoints";
+        } else {
+            LOG(LOG_LIFECYCLE, WARN) << "failed to subscribe to sensitive-app detection endpoints code="
+                                     << static_cast<int>(subscription.error().code);
+        }
+    }
     auto manager_started = config_manager_.start();
     if (!manager_started) {
         console_api_subscription_.close();
+        sensitive_app_subscription_.close();
+        server_.sensitive_detector().clear_endpoints();
 #if AI_SERVER_AUDIT_HTTP
         if (audit_sender_) {
             audit_sender_->clear_endpoints();
@@ -358,6 +389,8 @@ async::DetachedTask AiServerRuntime::shutdown_nacos() noexcept {
     co_await rate_limit_membership_.shutdown();
     co_await config_manager_.shutdown();
     console_api_subscription_.close();
+    sensitive_app_subscription_.close();
+    server_.sensitive_detector().clear_endpoints();
 #if AI_SERVER_AUDIT_HTTP
     if (audit_sender_) {
         audit_sender_->clear_endpoints();
@@ -613,6 +646,18 @@ void AiServerRuntime::on_console_api_update(void *context,
         runtime->audit_sender_->clear_endpoints();
     }
 #endif
+}
+
+void AiServerRuntime::on_sensitive_app_update(void *context,
+                                              const nacos::SubscriptionResult<nacos::ServiceInfo> &result) noexcept {
+    auto *runtime = static_cast<AiServerRuntime *>(context);
+    FIBER_ASSERT(runtime != nullptr);
+    FIBER_ASSERT(runtime->nacos_loop_->in_loop());
+    if (result.kind == nacos::ResultKind::Success && result.data) {
+        runtime->server_.sensitive_detector().update_endpoints(result.data);
+    } else {
+        runtime->server_.sensitive_detector().clear_endpoints();
+    }
 }
 
 } // namespace fiber::ai_server
