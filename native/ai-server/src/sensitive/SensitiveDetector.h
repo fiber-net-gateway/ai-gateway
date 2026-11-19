@@ -30,9 +30,6 @@ struct SensitiveDetectorOptions {
     std::size_t max_text_segments = 1024;
     // Bounded response parse limit.
     std::size_t max_response_bytes = 64 * 1024;
-    std::size_t max_idle_connections_per_group = 32;
-    std::size_t max_idle_connections_total = 256;
-    std::chrono::milliseconds idle_timeout{60000};
     // Instance circuit: consecutive failures before ejection, and the ejection
     // window. Connection-efficiency only; ejection never blocks requests.
     std::size_t instance_max_fails = 3;

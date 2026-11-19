@@ -82,7 +82,6 @@ SensitiveDetectorOptions sensitive_detector_options(const AiServerConfig &config
             .connect_timeout = settings.connect_timeout,
             .request_timeout = settings.request_timeout,
             .max_text_bytes = settings.max_text_bytes,
-            .max_idle_connections_per_group = settings.max_idle_connections,
     };
 }
 

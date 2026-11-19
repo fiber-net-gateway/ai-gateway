@@ -183,7 +183,7 @@ sensitive-app 团队评审后固化；2026-11-19 已对 daily-p2 实例完成直
 
 调用约束：
 
-- 经由 worker 异步 HTTP 客户端（与 Provider 调用同族的 co_await 模型），**绝不允许
+- 经由 worker 异步 HTTP 客户端（与 Provider 调用同族的 co_await 模型；**连接取自 Provider 的进程唯一 HTTP/1 连接池**，按 ip:port 分组复用），**绝不允许
   阻塞 EventLoop**（AGENTS.md 红线）。
 - 超时预算：连接 1s、总预算 2s（可配置）。超时计入失败语义，不重试（对延迟敏感的
   前置检查，重试会放大故障）。

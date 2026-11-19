@@ -37,7 +37,6 @@ struct SensitiveAppSettings {
     std::chrono::milliseconds connect_timeout{1000};
     std::chrono::milliseconds request_timeout{2000};
     std::size_t max_text_bytes = 1024 * 1024;
-    std::size_t max_idle_connections = 32;
 };
 
 enum class AiServerConfigErrorCode : std::uint8_t {

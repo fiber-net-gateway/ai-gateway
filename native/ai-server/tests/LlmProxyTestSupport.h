@@ -540,7 +540,7 @@ public:
         provider_client_(connections_), metrics_(group),
         sensitive_detector_(sensitive.mode != fiber::ai_server::SensitiveFilterMode::Disable
                                     ? std::make_unique<fiber::ai_server::SensitiveDetectorClient>(
-                                              group,
+                                              group, connections_.pool(),
                                               fiber::ai_server::SensitiveDetectorOptions{
                                                       .token = "detector-loopback-token",
                                                       .request_timeout = sensitive.request_timeout,
@@ -578,11 +578,6 @@ public:
         // that loop so shutdown() can release it inline.
         dns_cache_initialized_ = dns_cache_.init(fiber::event::EventLoop::current());
         if (!dns_cache_initialized_ || !co_await connections_.init()) {
-            promise->set_value(ports);
-            co_return;
-        }
-        if (sensitive_detector_ && !sensitive_detector_->init()) {
-            co_await connections_.shutdown();
             promise->set_value(ports);
             co_return;
         }
@@ -702,9 +697,6 @@ public:
         }
         if (initialized_) {
             co_await coordinator_.shutdown();
-            if (sensitive_detector_) {
-                co_await sensitive_detector_->shutdown();
-            }
             co_await connections_.shutdown();
             initialized_ = false;
         }

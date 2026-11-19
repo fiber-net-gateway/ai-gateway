@@ -53,12 +53,11 @@ constexpr std::string_view kSensitiveAppTokenKey = "SENSITIVE_APP_TOKEN";
 constexpr std::string_view kSensitiveAppConnectTimeoutKey = "SENSITIVE_APP_CONNECT_TIMEOUT_MS";
 constexpr std::string_view kSensitiveAppTimeoutKey = "SENSITIVE_APP_TIMEOUT_MS";
 constexpr std::string_view kSensitiveAppMaxTextBytesKey = "SENSITIVE_APP_MAX_TEXT_BYTES";
-constexpr std::string_view kSensitiveAppMaxIdleConnectionsKey = "SENSITIVE_APP_MAX_IDLE_CONNECTIONS";
 constexpr std::string_view kPoolMaxIdlePerGroupKey = "AI_SERVER_POOL_MAX_IDLE_PER_GROUP";
 constexpr std::string_view kPoolMaxIdleTotalKey = "AI_SERVER_POOL_MAX_IDLE_TOTAL";
 constexpr std::string_view kPoolIdleTimeoutKey = "AI_SERVER_POOL_IDLE_TIMEOUT_MS";
 
-constexpr std::array<std::string_view, 41> kKnownKeys = {
+constexpr std::array<std::string_view, 40> kKnownKeys = {
         kListenAddressKey,
         kListenPortKey,
         kInitialConfigTimeoutKey,
@@ -96,7 +95,6 @@ constexpr std::array<std::string_view, 41> kKnownKeys = {
         kSensitiveAppConnectTimeoutKey,
         kSensitiveAppTimeoutKey,
         kSensitiveAppMaxTextBytesKey,
-        kSensitiveAppMaxIdleConnectionsKey,
         kPoolMaxIdlePerGroupKey,
         kPoolMaxIdleTotalKey,
         kPoolIdleTimeoutKey,
@@ -800,14 +798,6 @@ apply_entry(const EnvEntry &entry, net::IpAddress &listen_ip, std::uint16_t &lis
         }
         return {};
     }
-    if (entry.key == kSensitiveAppMaxIdleConnectionsKey) {
-        if (!parse_size(entry.value, 0, 1024, sensitive_app.max_idle_connections)) {
-            return std::unexpected(make_error(AiServerConfigErrorCode::InvalidValue, entry.line, entry.key,
-                                              "expected 0 through 1024 connections"));
-        }
-        return {};
-    }
-
     return std::unexpected(
             make_error(AiServerConfigErrorCode::UnknownKey, entry.line, entry.key, "unknown ai-server setting"));
 }

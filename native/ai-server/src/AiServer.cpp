@@ -86,7 +86,8 @@ AiServer::AiServer(event::EventLoop &accept_loop, event::EventLoopGroup &worker_
     rate_limit_remote_client_(worker_group),
     rate_limit_coordinator_(rate_limiters_, rate_limit_ring_, rate_limit_remote_client_),
     provider_connections_(worker_group, dns_cache, pool_options), provider_client_(provider_connections_),
-    sensitive_detector_(worker_group, std::move(sensitive_detector_options)), metrics_(worker_group),
+    sensitive_detector_(worker_group, provider_connections_.pool(), std::move(sensitive_detector_options)),
+    metrics_(worker_group),
     server_(accept_loop, [this](http::HttpExchange &exchange) { return handle(exchange); }, &worker_group) {
     FIBER_ASSERT(worker_group.size() > 0);
     config_stop_publisher_ = config_stop_.acquire_publisher();
@@ -108,11 +109,6 @@ async::Task<bool> AiServer::start_config_workers(LlmConfigManager &config_manage
         co_return false;
     }
     if (!co_await provider_connections_.init()) {
-        co_await rate_limit_coordinator_.shutdown();
-        co_return false;
-    }
-    if (!sensitive_detector_.init()) {
-        co_await provider_connections_.shutdown();
         co_await rate_limit_coordinator_.shutdown();
         co_return false;
     }
@@ -239,7 +235,6 @@ async::Task<void> AiServer::shutdown_and_wait() {
     co_await config_tasks_.join();
     co_await sweep_tasks_.join();
     co_await rate_limit_coordinator_.shutdown();
-    co_await sensitive_detector_.shutdown();
     co_await provider_connections_.shutdown();
     metrics_.stop_collecting();
     co_await metrics_.wait_for_idle();

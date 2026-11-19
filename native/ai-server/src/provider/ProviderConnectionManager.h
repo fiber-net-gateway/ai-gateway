@@ -80,6 +80,12 @@ public:
     [[nodiscard]] async::Task<bool> init() noexcept;
     [[nodiscard]] async::Task<void> shutdown() noexcept;
 
+    // The single process-wide outbound HTTP/1 pool set, shared with the
+    // sensitive detection client (and any future internal HTTP consumer).
+    // Borrowers must not outlive this manager and must quiesce before
+    // shutdown() drains the pool.
+    [[nodiscard]] http::StealableHttp1ConnectionPoolSet &pool() noexcept { return pool_; }
+
     [[nodiscard]] async::Task<std::expected<ProviderConnectionLease, ProviderConnectionError>>
     acquire(const ResolvedProviderAttempt &attempt, std::chrono::milliseconds connect_timeout,
             ProviderServiceSelection service_selection = {}) noexcept;

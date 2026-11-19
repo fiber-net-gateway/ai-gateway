@@ -371,13 +371,9 @@ std::chrono::milliseconds remaining_budget(const std::chrono::steady_clock::time
 } // namespace
 
 SensitiveDetectorClient::SensitiveDetectorClient(event::EventLoopGroup &workers,
+                                                 http::StealableHttp1ConnectionPoolSet &pool,
                                                  SensitiveDetectorOptions options) noexcept :
-    options_(options), pool_(workers, http::Http1ConnectionPoolCore::Options{
-                                              .max_idle_per_group = options.max_idle_connections_per_group,
-                                              .max_idle_total = options.max_idle_connections_total,
-                                              .idle_timeout = options.idle_timeout,
-                                              .initial_group_capacity = 4,
-                                      }) {
+    options_(options), pool_(&pool) {
     Selector::Options selector_options;
     selector_options.max_fails = options.instance_max_fails;
     selector_options.fail_timeout = options.instance_fail_timeout;
@@ -387,23 +383,7 @@ SensitiveDetectorClient::SensitiveDetectorClient(event::EventLoopGroup &workers,
     }
 }
 
-SensitiveDetectorClient::~SensitiveDetectorClient() { FIBER_ASSERT(!pool_initialized_); }
-
-bool SensitiveDetectorClient::init() noexcept {
-    if (pool_initialized_) {
-        return true;
-    }
-    pool_initialized_ = pool_.init();
-    return pool_initialized_;
-}
-
-async::Task<void> SensitiveDetectorClient::shutdown() noexcept {
-    if (pool_initialized_) {
-        co_await pool_.shutdown_async();
-        pool_initialized_ = false;
-    }
-    co_return;
-}
+SensitiveDetectorClient::~SensitiveDetectorClient() = default;
 
 void SensitiveDetectorClient::update_endpoints(const std::shared_ptr<const nacos::ServiceInfo> &service) noexcept {
     auto next = std::make_shared<Table>();
@@ -479,7 +459,7 @@ async::Task<SensitiveDetectResult> SensitiveDetectorClient::detect(const Sensiti
                                                                    const SensitiveDetectMeta &meta,
                                                                    mem::BufPool &pool) noexcept {
     SensitiveDetectResult result;
-    if (!pool_initialized_ || texts.segment_count == 0 || texts.segments == nullptr) {
+    if (texts.segment_count == 0 || texts.segments == nullptr) {
         result.outcome = SensitiveDetectOutcome::NoEndpoint;
         co_return result;
     }
@@ -599,7 +579,7 @@ async::Task<SensitiveDetectResult> SensitiveDetectorClient::detect(const Sensiti
         result.outcome = SensitiveDetectOutcome::Error;
         co_return result;
     }
-    auto lease = co_await pool_.acquire(*key);
+    auto lease = co_await pool_->acquire(*key);
     if (!lease.valid()) {
         selection->report(false, event::EventLoop::current().now());
         result.outcome = SensitiveDetectOutcome::Error;

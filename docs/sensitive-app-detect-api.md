@@ -25,7 +25,7 @@
 | ---- | ------------------------------------------------------------------------- |
 | 方法 | `POST`                                                                    |
 | 路径 | `/sensitive-app/api/v1/detect`（**实测**：应用有 `/sensitive-app` 上下文前缀；统一接入层 `ploto.unified-access.route.sensitive` 把外部 `sensitive.example.com` 的 `/api/*` 重写为该前缀，网关直连实例端口时须带全前缀） |
-| 协议 | HTTP/1.1，**必须支持 keep-alive**（网关连接池复用，无流式；**实测**响应带 `Connection: close`，连接池按需重建，功能无碍，性能待服务方确认） |
+| 协议 | HTTP/1.1，**必须支持 keep-alive**（网关经与 Provider 共用的进程级连接池复用，无流式；**实测**响应带 `Connection: close`，连接按需重建，功能无碍，性能待服务方确认） |
 | 编码 | `Content-Type: application/json; charset=utf-8`，请求/响应均为 UTF-8 JSON |
 | 认证 | 可选 `Authorization: Bearer <token>`（见第 9 节，默认关闭；**实测**无认证直连可用） |
 | 压缩 | v1 不协商压缩（`Accept-Encoding: identity`）                              |
@@ -173,7 +173,7 @@ Content-Type: application/json; charset=utf-8
 | 网关总预算   | 2000 ms（可配置），**无重试**                |
 | 服务延迟目标 | **P99 < 500 ms**（待服务方确认，见第 11 节）。**2026-11-19 实测**（daily-p2 单实例，直连）：干净 ~14 ms、命中 ~200 ms、冷调用 ~0.4 s |
 | keep-alive   | 必须（HTTP/1.1 长连接）                      |
-| 网关侧连接池 | 每 ai-server 实例 ≤ 32 连接（可配置）        |
+| 网关侧连接池 | 与 Provider 转发共用进程唯一的 HTTP/1 连接池（按 ip:port 分组，空闲上限沿用 `AI_SERVER_POOL_MAX_IDLE_PER_GROUP`，默认 100） |
 
 延迟直接叠加在启用模型的首字节延迟上，是硬约束：服务方实现若为模型推理类（非纯规
 则），必须在第 11 节确认其 P99 能落在网关预算内，否则需要网关侧调大预算（整体链路
@@ -183,7 +183,7 @@ Content-Type: application/json; charset=utf-8
 
 ```text
 detect QPS = Σ(启用 sensitive-filter 模型的 RPS) × 峰值系数
-连接压力   = ai-server 实例数 × 每实例连接池上限（≤32）
+连接压力   = ai-server 实例数 × 每实例对 sensitive-app 的并发（共用池按 ip:port 分组,受 AI_SERVER_POOL_MAX_IDLE_PER_GROUP 约束）
 ```
 
 dry_run 与 block 的调用成本相同（都全量检测）。联调前双方交换：网关实例数与预期启

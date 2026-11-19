@@ -27,8 +27,11 @@ namespace fiber::ai_server {
 // HTTP client for the external sensitive-information detection service
 // (docs/sensitive-app-detect-api.md). Endpoints come from the nacos naming
 // plane and are swapped in from the nacos loop; each worker loop keeps its own
-// smooth-weighted-round-robin selector and connection pool shard, so request
-// paths never hold locks longer than a shared_ptr copy.
+// smooth-weighted-round-robin selector, so request paths never hold locks
+// longer than a shared_ptr copy. Connections come from the caller-supplied
+// stealable HTTP/1 pool set (in production the provider connection pool —
+// there is exactly one outbound pool per process); the owner must outlive this
+// client and drain the pool only after request paths have quiesced.
 //
 // Failure semantics are fixed fail-open (design doc section 8): any transport,
 // status or parse failure maps to outcome=Error and the request proceeds. The
@@ -36,13 +39,9 @@ namespace fiber::ai_server {
 // burning the request budget; it never blocks traffic by itself.
 class SensitiveDetectorClient final : public common::NonCopyable, public common::NonMovable {
 public:
-    SensitiveDetectorClient(event::EventLoopGroup &workers, SensitiveDetectorOptions options) noexcept;
+    SensitiveDetectorClient(event::EventLoopGroup &workers, http::StealableHttp1ConnectionPoolSet &pool,
+                            SensitiveDetectorOptions options) noexcept;
     ~SensitiveDetectorClient();
-
-    // Call from the startup path before any detect(). Idempotent.
-    [[nodiscard]] bool init() noexcept;
-    // Drains and closes pooled connections. Call from the shutdown path.
-    [[nodiscard]] async::Task<void> shutdown() noexcept;
 
     // Naming-plane entry point (nacos loop). Filters instances the same way
     // audit delivery does: healthy && enabled && weight > 0 && port != 0 &&
@@ -86,12 +85,12 @@ private:
                               const std::shared_ptr<const Table> &table) noexcept;
 
     SensitiveDetectorOptions options_;
-    http::StealableHttp1ConnectionPoolSet pool_;
+    // Borrowed; the single process-wide outbound HTTP/1 pool (provider pool).
+    http::StealableHttp1ConnectionPoolSet *pool_ = nullptr;
     std::vector<std::unique_ptr<WorkerState>> worker_states_;
     mutable std::mutex mutex_;
     std::shared_ptr<const Table> table_;
     std::uint64_t table_generation_ = 0;
-    bool pool_initialized_ = false;
 };
 
 } // namespace fiber::ai_server
