@@ -71,6 +71,45 @@ TEST(SensitiveFilterIntegrationTest, DryRunHitForwardsAndRecordsLabelsWithoutCoo
               std::string::npos);
 }
 
+TEST(SensitiveFilterIntegrationTest, PayloadEscapingCoversQuotesBackslashesControlsAndMultibyte) {
+    FixtureHarness fixture({MockReply{.body = std::string(kProviderBody)}}, false, false,
+                           fiber::ai_server::kDefaultLlmAuditMaxRecordBytes, false, {}, false, true,
+                           SensitiveFixtureOptions{
+                                   .mode = SensitiveFilterMode::DryRun,
+                                   .replies = {DetectorReply{.body = std::string(kCleanVerdict)}},
+                           });
+    ASSERT_TRUE(fixture.valid());
+    const std::string token = issue_token();
+    ASSERT_FALSE(token.empty());
+
+    // Word-aligned ASCII run, then every byte class that must stop the fast
+    // path: quote, backslash, the five named controls, an unnamed control
+    // (0x01), then multi-byte UTF-8 (3-byte CJK and 4-byte emoji) which must
+    // pass through unescaped.
+    const RawHttpResponse response =
+            post_json(fixture.entry_port(), token,
+                      R"({"model":"logical","stream":false,"messages":[{"role":"user",)"
+                      R"("content":"abcdefghijklmnopqrstuvwxyz0123\"\\\t\b\f\r\u0001你好😀"}]})",
+                      ClientCatHeaders{.user_agent = "sensitive-client/1.0"});
+    ASSERT_EQ(response.system_error, 0);
+    EXPECT_EQ(response.status, 200);
+
+    ASSERT_TRUE(fixture.wait_for_detector_calls(1));
+    const auto detector = fixture.observed_detector();
+    ASSERT_EQ(detector.size(), 1u);
+    std::string expected = "\"texts\":[\"abcdefghijklmnopqrstuvwxyz0123";
+    expected += "\\\""; // quote escaped
+    expected += "\\\\"; // backslash escaped
+    expected += "\\t"; // tab escaped
+    expected += "\\b"; // backspace escaped
+    expected += "\\f"; // form feed escaped
+    expected += "\\r"; // carriage return escaped
+    expected += " "; // 0x01 sanitized to one space
+    expected += "你好😀"; // multi-byte UTF-8 passes through raw
+    expected += "\"]";
+    EXPECT_NE(detector[0].body.find(expected), std::string::npos);
+}
+
 TEST(SensitiveFilterIntegrationTest, BlockHitReturns400ForEveryProtocolWithoutRateLimitOrProvider) {
     FixtureHarness fixture({}, false, false, fiber::ai_server::kDefaultLlmAuditMaxRecordBytes, false, {}, false, true,
                            SensitiveFixtureOptions{

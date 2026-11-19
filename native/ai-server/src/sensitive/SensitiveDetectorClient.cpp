@@ -2,7 +2,9 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <charconv>
+#include <cstdint>
 #include <cstring>
 #include <limits>
 #include <utility>
@@ -74,10 +76,63 @@ std::uint64_t endpoint_token(const net::IpAddress &address, std::uint16_t port) 
 // JSON string append with contract sanitation: control characters other than
 // tab/CR/LF become spaces, everything else is escaped per RFC 8259. `value`
 // must be valid UTF-8 (request bodies are validated at parse time).
+//
+// Escape-free spans are located with a SWAR word scan instead of a per-byte
+// loop: only '"', '\\' and bytes < 0x20 need attention, and UTF-8 multi-byte
+// lead/continuation bytes (>= 0x80) pass through, so CJK-heavy text takes the
+// same fast path as ASCII.
+constexpr std::uint64_t kLaneOnes = 0x0101010101010101ULL;
+constexpr std::uint64_t kLaneHigh = 0x8080808080808080ULL;
+constexpr std::uint64_t kLaneQuote = 0x2222222222222222ULL;
+constexpr std::uint64_t kLaneBackslash = 0x5c5c5c5c5c5c5c5cULL;
+constexpr std::uint64_t kLaneCtrlMask = 0xe0e0e0e0e0e0e0e0ULL;
+
+// Lane-wise zero-byte detector: the MSB of each lane is set iff that lane is
+// zero. Spurious lanes can only appear directly above a genuine zero lane, so
+// the first set lane (address order) always marks a genuine zero.
+[[nodiscard]] std::uint64_t zero_lanes(std::uint64_t word) noexcept { return (word - kLaneOnes) & ~word & kLaneHigh; }
+
+// Number of leading bytes from `offset` that need neither escaping nor
+// sanitation: none of '"', '\\' and no byte < 0x20 (a byte < 0x20 has all of
+// bits 5-7 clear, which the lane-wise AND detects without carry).
+[[nodiscard]] std::size_t escape_free_prefix(std::string_view value, std::size_t offset) noexcept {
+    const std::size_t size = value.size();
+    std::size_t i = offset;
+    while (size - i >= sizeof(std::uint64_t)) {
+        std::uint64_t word = 0;
+        std::memcpy(&word, value.data() + i, sizeof(word));
+        const std::uint64_t special =
+                zero_lanes(word ^ kLaneQuote) | zero_lanes(word ^ kLaneBackslash) | zero_lanes(word & kLaneCtrlMask);
+        if (special != 0) {
+            if constexpr (std::endian::native == std::endian::little) {
+                i += static_cast<std::size_t>(std::countr_zero(special) / 8);
+            } else {
+                i += static_cast<std::size_t>(std::countl_zero(special) / 8);
+            }
+            return i - offset;
+        }
+        i += sizeof(std::uint64_t);
+    }
+    while (i < size) {
+        const auto byte = static_cast<unsigned char>(value[i]);
+        if (byte == '"' || byte == '\\' || byte < 0x20) {
+            break;
+        }
+        ++i;
+    }
+    return i - offset;
+}
+
 void append_json_string(char *&cursor, std::string_view value) noexcept {
     *cursor++ = '"';
+    const std::size_t size = value.size();
     std::size_t start = 0;
-    for (std::size_t i = 0; i < value.size(); ++i) {
+    std::size_t i = 0;
+    while (i < size) {
+        i += escape_free_prefix(value, i);
+        if (i == size) {
+            break;
+        }
         const auto ch = static_cast<unsigned char>(value[i]);
         char escape = 0;
         switch (ch) {
@@ -122,19 +177,30 @@ void append_json_string(char *&cursor, std::string_view value) noexcept {
             *cursor++ = escape;
             start = i + 1;
         }
+        ++i;
     }
-    if (value.size() > start) {
-        std::memcpy(cursor, value.data() + start, value.size() - start);
-        cursor += value.size() - start;
+    if (size > start) {
+        std::memcpy(cursor, value.data() + start, size - start);
+        cursor += size - start;
     }
     *cursor++ = '"';
 }
 
 std::size_t encoded_string_size(std::string_view value) noexcept {
     std::size_t size = 2;
-    for (const char ch: value) {
-        const auto byte = static_cast<unsigned char>(ch);
-        size += (byte == '"' || byte == '\\' || byte < 0x20) ? 2 : 1;
+    std::size_t i = 0;
+    const std::size_t total = value.size();
+    while (i < total) {
+        const std::size_t span = escape_free_prefix(value, i);
+        size += span;
+        i += span;
+        if (i == total) {
+            break;
+        }
+        // Upper bound: the five named controls are written as two-byte escapes,
+        // other control bytes as a single space.
+        size += 2;
+        ++i;
     }
     return size;
 }
