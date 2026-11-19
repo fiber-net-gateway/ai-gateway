@@ -20,7 +20,7 @@ ai-gateway 作为企业 LLM 流量的数据面，请求提示词中可能携带�
 
 ### 目标
 
-1. `ploto.ai-llm.models` 每个模型条目新增可选字段 `sensitive_filter`，取值
+1. `ploto.ai-llm.models` 每个模型条目新增可选字段 `sensitive-filter`，取值
    `disable` / `dry_run` / `block`，缺省（字段不存在、`null` 或空串）等价于 `disable`。
 2. `dry_run`：调用检测服务并记录结果，请求照常转发（用于上线前观察误报率）。
 3. `block`：检测命中敏感信息时拦截请求，返回稳定错误码，不产生 Provider 流量。
@@ -44,7 +44,7 @@ ai-gateway 作为企业 LLM 流量的数据面，请求提示词中可能携带�
 
 ```text
 BT1 认证 → POST/Content-Type 检查 → 读取请求体 → JSON 解析(ParsedLlmBody)
-    → 模型授权(authorize_model, 取得 sensitive_filter 模式)
+    → 模型授权(authorize_model, 取得 sensitive-filter 模式)
     → 【本设计】敏感信息检测
     │    disable            : 跳过，零开销
     │    dry_run/block      : 提取提示词文本 → 调用检测服务(异步, 不阻塞 EventLoop)
@@ -72,13 +72,13 @@ BT1 认证 → POST/Content-Type 检查 → 读取请求体 → JSON 解析(Pars
   "model-name": "Qwen3-8B-Rew",
   "providers": ["test-local-provider_Qwen3-8B-Rew"],
   "allow-user-groups": ["Qwen3-8B-Rew-users"],
-  "sensitive_filter": "dry_run"
+  "sensitive-filter": "dry_run"
 }
 ```
 
 | 项       | 规格                                                           |
 | -------- | -------------------------------------------------------------- |
-| 字段名   | `sensitive_filter`（仅此一种拼写，不设 camelCase 别名）        |
+| 字段名   | `sensitive-filter`（规范拼写，kebab-case，与 `rate-limit` 等同级字段一致；codec 另接受 camelCase 别名 `sensitiveFilter`） |
 | 类型     | JSON string，或 absent / `null`                                |
 | 合法值   | `disable`、`dry_run`、`block`                                  |
 | 缺省语义 | 字段不存在、`null`、空串 `""` 均等价于 `disable`               |
@@ -94,7 +94,7 @@ BT1 认证 → POST/Content-Type 检查 → 读取请求体 → JSON 解析(Pars
 
 ### 3.2 三阶段校验（遵循仓库配置纪律）
 
-1. **字段级**：codec（`LlmConfigCodec`）解析 `sensitive_filter` 时校验枚举值。非法值
+1. **字段级**：codec（`LlmConfigCodec`）解析 `sensitive-filter` 时校验枚举值。非法值
    使整个 models Data ID 本次内容校验失败：保留上一份快照，状态 WaitForUpdate，记
    WARN 与指标（与 guard 对"损坏内容"的处理一致）。不存在重复定义问题——codec 的
    DuplicateField 检测已覆盖。
@@ -228,7 +228,7 @@ block 模式命中时，走现有协议感知错误通道（OpenAI 信封 / Anth
 ## 8. 失败语义（固定放行）
 
 **已确认（2026-11-13）：检测失败一律不拦截、不再有失败处理流程**——调用失败等同
-于本次未检测，请求照常转发；是否检测只取决于 models 的 `sensitive_filter` 配置，
+于本次未检测，请求照常转发；是否检测只取决于 models 的 `sensitive-filter` 配置，
 没有任何环境变量可以全局强制开关或收紧失败行为。
 
 | 场景                          | 行为                                          |
@@ -288,7 +288,7 @@ Grafana 面板（business 维度）后续单独提交：按模型/模式的拦�
 | --------------- | -------------------------------------------------------------------------------------------------------------------------- |
 | 模型草稿 schema | `sensitiveFilter?: 'disable' \| 'dry_run' \| 'block'`（可选，缺省 disable）                                                |
 | renderer        | 值为 disable 时**省略字段**（保持发布内容最小、向后兼容旧网关）；dry_run/block 显式输出                                    |
-| 校验            | 草稿保存与发布前字段级校验，稳定错误码 + 字段路径（`models[i].sensitive_filter`）                                          |
+| 校验            | 草稿保存与发布前字段级校验，稳定错误码 + 字段路径（`models[i].sensitive-filter`）                                          |
 | UI              | 模型编辑表单增加三态选择（关闭/演练/拦截），**Embedding 模型同样可配置**，非仅颜色区分，键盘可达；发布对比 diff 展示该字段 |
 | 发布/回滚       | 无新增 Data ID，无发布顺序变化；回滚沿用历史内容重建                                                                       |
 
@@ -320,7 +320,7 @@ Grafana 面板（business 维度）后续单独提交：按模型/模式的拦�
 - nacos 分组 `DEFAULT_GROUP`；不区分 cluster，全部实例整池轮询。
 - 请求经 `meta` 携带 `user` 与 `user_agent`；判定仍只由文本决定，不传模型名。
 - **检测失败固定放行**：不拦截、无 fail-closed 模式与环境变量开关（第 8 节）。
-- **是否检测只取决于 models 的 `sensitive_filter` 配置**，无全局开关。
+- **是否检测只取决于 models 的 `sensitive-filter` 配置**，无全局开关。
 - **Embedding 纳入检测**：控制台对 Embedding 模型同样可配置该字段。
 - **拦截状态码 400**（`sensitive_information_detected`，invalid_request_error 族）。
 

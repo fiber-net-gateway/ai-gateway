@@ -136,37 +136,46 @@ TEST(LlmConfigCodecTest, ParsesSensitiveFilterModes) {
     ASSERT_TRUE(absent) << absent.error().message;
     EXPECT_EQ(absent->models[0].sensitive_filter, SensitiveFilterMode::Disable);
 
-    auto null_field = parse(R"("sensitive_filter":null)");
+    auto null_field = parse(R"("sensitive-filter":null)");
     ASSERT_TRUE(null_field) << null_field.error().message;
     EXPECT_EQ(null_field->models[0].sensitive_filter, SensitiveFilterMode::Disable);
 
-    auto empty = parse(R"("sensitive_filter":"")");
+    auto empty = parse(R"("sensitive-filter":"")");
     ASSERT_TRUE(empty) << empty.error().message;
     EXPECT_EQ(empty->models[0].sensitive_filter, SensitiveFilterMode::Disable);
 
-    auto disable = parse(R"("sensitive_filter":"disable")");
+    auto disable = parse(R"("sensitive-filter":"disable")");
     ASSERT_TRUE(disable) << disable.error().message;
     EXPECT_EQ(disable->models[0].sensitive_filter, SensitiveFilterMode::Disable);
 
-    auto dry_run = parse(R"("sensitive_filter":"dry_run")");
+    auto dry_run = parse(R"("sensitive-filter":"dry_run")");
     ASSERT_TRUE(dry_run) << dry_run.error().message;
     EXPECT_EQ(dry_run->models[0].sensitive_filter, SensitiveFilterMode::DryRun);
 
-    auto block = parse(R"("sensitive_filter":"block")");
+    auto block = parse(R"("sensitive-filter":"block")");
     ASSERT_TRUE(block) << block.error().message;
     EXPECT_EQ(block->models[0].sensitive_filter, SensitiveFilterMode::Block);
+
+    auto camel_block = parse(R"("sensitiveFilter":"block")");
+    ASSERT_TRUE(camel_block) << camel_block.error().message;
+    EXPECT_EQ(camel_block->models[0].sensitive_filter, SensitiveFilterMode::Block);
 }
 
 TEST(LlmConfigCodecTest, RejectsInvalidSensitiveFilterValues) {
     auto wrong_type = parse_models_config(
-            R"({"data":[{"model-name":"chat","providers":["openai"],"sensitive_filter":true}]})", "models-md5");
+            R"({"data":[{"model-name":"chat","providers":["openai"],"sensitive-filter":true}]})", "models-md5");
     ASSERT_FALSE(wrong_type);
-    EXPECT_EQ(wrong_type.error().field, "data[0].sensitive_filter");
+    EXPECT_EQ(wrong_type.error().field, "data[0].sensitive-filter");
 
     auto unknown_mode = parse_models_config(
-            R"({"data":[{"model-name":"chat","providers":["openai"],"sensitive_filter":"enforce"}]})", "models-md5");
+            R"({"data":[{"model-name":"chat","providers":["openai"],"sensitive-filter":"enforce"}]})", "models-md5");
     ASSERT_FALSE(unknown_mode);
-    EXPECT_EQ(unknown_mode.error().field, "data[0].sensitive_filter");
+    EXPECT_EQ(unknown_mode.error().field, "data[0].sensitive-filter");
+
+    auto camel_unknown = parse_models_config(
+            R"({"data":[{"model-name":"chat","providers":["openai"],"sensitiveFilter":"enforce"}]})", "models-md5");
+    ASSERT_FALSE(camel_unknown);
+    EXPECT_EQ(camel_unknown.error().field, "data[0].sensitive-filter");
 }
 
 TEST(LlmConfigCodecTest, ValidatesDynamicConfigNamesAndRelationships) {

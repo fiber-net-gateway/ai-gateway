@@ -778,10 +778,10 @@ std::expected<ModelsConfigSnapshot, LlmConfigError> parse_models_config(std::str
         definition.rate_limit = std::move(*rate_limit);
 
         definition.sensitive_filter = SensitiveFilterMode::Disable;
-        if (const JsonAny *sensitive_filter = find_alias(**item, {"sensitive_filter"});
+        if (const JsonAny *sensitive_filter = find_alias(**item, {"sensitive-filter", "sensitiveFilter"});
             sensitive_filter && !sensitive_filter->is_null()) {
             if (!sensitive_filter->is_text()) {
-                return std::unexpected(invalid_field(base_path + ".sensitive_filter", "expected string or null"));
+                return std::unexpected(invalid_field(base_path + ".sensitive-filter", "expected string or null"));
             }
             const std::string_view mode = sensitive_filter->as_text();
             if (mode == "disable") {
@@ -792,7 +792,7 @@ std::expected<ModelsConfigSnapshot, LlmConfigError> parse_models_config(std::str
                 definition.sensitive_filter = SensitiveFilterMode::Block;
             } else if (!mode.empty()) {
                 return std::unexpected(
-                        invalid_field(base_path + ".sensitive_filter", "expected disable, dry_run or block"));
+                        invalid_field(base_path + ".sensitive-filter", "expected disable, dry_run or block"));
             }
         }
         snapshot.models.push_back(std::move(definition));

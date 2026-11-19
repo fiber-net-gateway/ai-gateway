@@ -6,7 +6,7 @@
 ## 1. 概述
 
 - 调用方：ai-gateway 数据面（`ai-server`，C++）。在每个开启了
-  `sensitive_filter`（`dry_run`/`block`）的 LLM 请求进入 Provider 之前调用一次。
+  `sensitive-filter`（`dry_run`/`block`）的 LLM 请求进入 Provider 之前调用一次。
 - 检测对象：从请求体提取的**文本片段数组**（chat 消息、system、Responses input 项、
   Embedding 输入），不是原始 JSON 请求体。
 - 频度：**每个 LLM 请求至多一次**；网关不重试，检测失败一律放行（固定 fail-open，
@@ -178,7 +178,7 @@ Content-Type: application/json; charset=utf-8
 ## 8. 容量规划（占位，联调前填实）
 
 ```text
-detect QPS = Σ(启用 sensitive_filter 模型的 RPS) × 峰值系数
+detect QPS = Σ(启用 sensitive-filter 模型的 RPS) × 峰值系数
 连接压力   = ai-server 实例数 × 每实例连接池上限（≤32）
 ```
 
