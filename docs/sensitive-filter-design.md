@@ -76,13 +76,13 @@ BT1 认证 → POST/Content-Type 检查 → 读取请求体 → JSON 解析(Pars
 }
 ```
 
-| 项       | 规格                                                           |
-| -------- | -------------------------------------------------------------- |
+| 项       | 规格                                                                                                                      |
+| -------- | ------------------------------------------------------------------------------------------------------------------------- |
 | 字段名   | `sensitive-filter`（规范拼写，kebab-case，与 `rate-limit` 等同级字段一致；codec 另接受 camelCase 别名 `sensitiveFilter`） |
-| 类型     | JSON string，或 absent / `null`                                |
-| 合法值   | `disable`、`dry_run`、`block`                                  |
-| 缺省语义 | 字段不存在、`null`、空串 `""` 均等价于 `disable`               |
-| 非法值   | 其他任何字符串视为 models 内容校验失败（见 3.2），不是静默降级 |
+| 类型     | JSON string，或 absent / `null`                                                                                           |
+| 合法值   | `disable`、`dry_run`、`block`                                                                                             |
+| 缺省语义 | 字段不存在、`null`、空串 `""` 均等价于 `disable`                                                                          |
+| 非法值   | 其他任何字符串视为 models 内容校验失败（见 3.2），不是静默降级                                                            |
 
 三种模式的语义：
 
@@ -254,12 +254,12 @@ block 模式命中时，走现有协议感知错误通道（OpenAI 信封 / Anth
 
 指标（`AiServerMetrics`，命名沿用 `ai_server_` 前缀惯例）：
 
-| 指标                                         | 类型      | 标签                          | 说明                                                                                           |
-| -------------------------------------------- | --------- | ----------------------------- | ------------------------------------------------------------------------------ |
-| `ai_server_sensitive_filter_total`           | counter   | `protocol`、`mode`、`outcome` | outcome ∈ `allowed` / `blocked` / `error` / `no_endpoint` / `oversize`（disable 的模型不计数） |
+| 指标                                         | 类型                                | 标签                          | 说明                                                                                                                         |
+| -------------------------------------------- | ----------------------------------- | ----------------------------- | ---------------------------------------------------------------------------------------------------------------------------- |
+| `ai_server_sensitive_filter_total`           | counter                             | `protocol`、`mode`、`outcome` | outcome ∈ `allowed` / `blocked` / `error` / `no_endpoint` / `oversize`（disable 的模型不计数）                               |
 | `ai_server_sensitive_filter_model_total`     | counter（动态 LRU 序列，容量 1024） | `model`、`mode`、`outcome`    | 同一 outcome 的按模型拆分；容量压力下丢弃时上面的 protocol 聚合仍然精确（丢弃可见于 `ai_server_metrics_dynamic_*` 诊断指标） |
-| `ai_server_sensitive_filter_latency_seconds` | histogram | `protocol`                    | 检测调用端到端耗时（含超时样本；未发起调用不计入）                                             |
-| `ai_server_sensitive_filter_endpoints`       | gauge     | —                             | 当前健康端点数                                                                                 |
+| `ai_server_sensitive_filter_latency_seconds` | histogram                           | `protocol`                    | 检测调用端到端耗时（含超时样本；未发起调用不计入）                                                                           |
+| `ai_server_sensitive_filter_endpoints`       | gauge                               | —                             | 当前健康端点数                                                                                                               |
 
 CAT（与 `LLM.Provider` 事务同模式，挂在请求根事务下）：
 
@@ -267,6 +267,10 @@ CAT（与 `LLM.Provider` 事务同模式，挂在请求根事务下）：
 - data 字段（空格分隔 `k=v`）：`mode`、`outcome`、`hits`、`labels`（逗号连接）、
   `rule_version`、`endpoint`（本次选中的检测实例 `ip:port`，IPv6 带`[]`；未选到实例为空）、
   `detect_us`；与审计同纪律——**绝不携带命中文本、坐标、replace 值**。
+- 出站检测调用携带 CAT 链路传播头（与 provider、限流内部调用同模式）：`HI-TRACE-ID`（请求根
+  message id）、`HI-SPAN-ID-PARENT`（根事务 message id）、`HI-SPAN-ID`（每次调用新分配的远端
+  message id）及透传的 `tracestate`；`LLM.Sensitive` 事务内同时记录一条携带该 id 的
+  `RemoteCall` event。传播为尽力而为：失败或无 CAT 时不带头，检测照常进行。
 - 状态：`allowed`/`blocked` 为 Success（block 是检测成功的正向判定）；`error`/
   `no_endpoint`/`oversize` 为 Fail。时长为检测调用端到端耗时（未发起调用为 0）。
 - 失败时事务内附一个 type `LLM.SensitiveError` 的 event（镜像 `LLM.UpstreamError`），

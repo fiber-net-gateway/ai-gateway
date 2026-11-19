@@ -2694,8 +2694,24 @@ async::Task<void> LlmRequestHandler::handle(http::HttpExchange &exchange, LlmWir
                         .user_agent = exchange.header("user-agent"),
                         .request_id = audit.request_id(),
                 };
+                // Trace propagation to the detector: one remote context per
+                // outbound call, linked to the LLM.Sensitive transaction by a
+                // RemoteCall event (same pattern as the provider and rate-limit
+                // remotes). The context views live in the request arena, which
+                // outlives the detect call; without CAT the context stays empty
+                // and the call proceeds uncorrelated.
+                std::optional<cat::MessageTraceContext> sensitive_remote_context;
+                if (cat_request) {
+                    auto created = cat_request->create_remote_context(exchange.pool(), &cat_sensitive_transaction);
+                    if (created) {
+                        sensitive_remote_context.emplace(std::move(*created));
+                    }
+                }
                 const auto sensitive_started = event::EventLoop::current().now();
-                verdict = co_await sensitive_detector_->detect(extraction, meta, exchange.pool());
+                verdict = co_await sensitive_detector_->detect(
+                        extraction, meta, exchange.pool(),
+                        sensitive_remote_context ? &*sensitive_remote_context : nullptr,
+                        cat_request ? cat_request->trace_state() : std::string_view{});
                 sensitive_detect_duration = std::chrono::duration_cast<std::chrono::microseconds>(
                         event::EventLoop::current().now() - sensitive_started);
                 metrics_->sensitive_filter_latency(protocol, sensitive_detect_duration);

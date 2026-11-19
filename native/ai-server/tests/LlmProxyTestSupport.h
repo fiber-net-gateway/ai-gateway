@@ -157,6 +157,10 @@ struct DetectorReply {
 struct ObservedDetectorRequest {
     std::string path;
     std::string authorization;
+    std::string trace_id;
+    std::string parent_span_id;
+    std::string span_id;
+    std::string trace_state;
     std::string body;
 };
 
@@ -1139,6 +1143,10 @@ private:
             observed_detector_.push_back(ObservedDetectorRequest{
                     .path = std::string(exchange.uri().path),
                     .authorization = std::string(exchange.request_headers().get("authorization")),
+                    .trace_id = std::string(exchange.request_headers().get("hi-trace-id")),
+                    .parent_span_id = std::string(exchange.request_headers().get("hi-span-id-parent")),
+                    .span_id = std::string(exchange.request_headers().get("hi-span-id")),
+                    .trace_state = std::string(exchange.request_headers().get("tracestate")),
                     .body = std::move(*body),
             });
             if (detector_reply_index_ < sensitive_replies_.size()) {

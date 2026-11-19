@@ -76,6 +76,48 @@ TEST(SensitiveFilterIntegrationTest, DryRunHitForwardsAndRecordsLabelsWithoutCoo
               std::string::npos);
 }
 
+TEST(SensitiveFilterIntegrationTest, DetectorCallPropagatesCatTraceContext) {
+    FixtureHarness fixture({MockReply{.body = std::string(kProviderBody)}}, false, false,
+                           fiber::ai_server::kDefaultLlmAuditMaxRecordBytes, true, {}, false, true,
+                           SensitiveFixtureOptions{
+                                   .mode = SensitiveFilterMode::DryRun,
+                                   .replies = {DetectorReply{.body = std::string(kCleanVerdict)}},
+                           });
+    ASSERT_TRUE(fixture.valid());
+    const std::string token = issue_token();
+    ASSERT_FALSE(token.empty());
+
+    // Inbound CAT context must reach the detector as HI-TRACE-ID (inbound root),
+    // HI-SPAN-ID-PARENT (inbound span) and a fresh HI-SPAN-ID per call, with
+    // tracestate passed through — the same propagation contract as provider and
+    // rate-limit remotes.
+    const RawHttpResponse response =
+            post_json(fixture.entry_port(), token,
+                      R"({"model":"logical","stream":false,"messages":[{"role":"user","content":"hello"}]})",
+                      ClientCatHeaders{
+                              .trace_id = "detector-root",
+                              .parent_span_id = "detector-parent",
+                              .span_id = "detector-span",
+                              .trace_state = "tenant=blue",
+                      });
+    ASSERT_EQ(response.system_error, 0);
+    EXPECT_EQ(response.status, 200);
+    EXPECT_EQ(response.trace_id, "detector-root");
+
+    ASSERT_TRUE(fixture.wait_for_detector_calls(1));
+    const auto detector = fixture.observed_detector();
+    ASSERT_EQ(detector.size(), 1u);
+    EXPECT_EQ(detector[0].trace_id, "detector-root");
+    EXPECT_EQ(detector[0].parent_span_id, "detector-span");
+    EXPECT_FALSE(detector[0].span_id.empty());
+    EXPECT_NE(detector[0].span_id, "detector-span");
+    EXPECT_EQ(detector[0].trace_state, "tenant=blue");
+
+    // The outbound call is linked to the LLM.Sensitive transaction by a
+    // RemoteCall event carrying the propagated message id.
+    EXPECT_TRUE(fixture.wait_for_cat_frame("LLM.Sensitive", "RemoteCall"));
+}
+
 TEST(SensitiveFilterIntegrationTest, PayloadEscapingCoversQuotesBackslashesControlsAndMultibyte) {
     FixtureHarness fixture({MockReply{.body = std::string(kProviderBody)}}, false, false,
                            fiber::ai_server::kDefaultLlmAuditMaxRecordBytes, false, {}, false, true,

@@ -17,6 +17,8 @@
 #include <fiber/http/HttpConnectionGroupKey.h>
 #include <fiber/net/SocketAddress.h>
 
+#include "../observability/AiServerCatRequest.h"
+
 namespace fiber::ai_server {
 namespace {
 
@@ -456,8 +458,9 @@ void SensitiveDetectorClient::refresh_worker_table(WorkerState &worker, std::uin
 }
 
 async::Task<SensitiveDetectResult> SensitiveDetectorClient::detect(const SensitiveTextExtraction &texts,
-                                                                   const SensitiveDetectMeta &meta,
-                                                                   mem::BufPool &pool) noexcept {
+                                                                   const SensitiveDetectMeta &meta, mem::BufPool &pool,
+                                                                   const cat::MessageTraceContext *cat_context,
+                                                                   std::string_view trace_state) noexcept {
     SensitiveDetectResult result;
     if (texts.segment_count == 0 || texts.segments == nullptr) {
         result.outcome = SensitiveDetectOutcome::NoEndpoint;
@@ -645,6 +648,9 @@ async::Task<SensitiveDetectResult> SensitiveDetectorClient::detect(const Sensiti
             co_return result;
         }
     }
+    // Trace propagation is best effort: a null or incomplete context leaves the
+    // headers untouched and the detection proceeds without correlation.
+    (void) inject_cat_headers(headers, cat_context, trace_state);
     http::Http1RequestHead request_head{
             .method = http::HttpMethod::Post,
             .target = options_.path,

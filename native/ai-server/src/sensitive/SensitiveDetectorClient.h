@@ -18,6 +18,10 @@
 #include <fiber/nacos/NamingService.h>
 #include <fiber/net/IpAddress.h>
 
+namespace fiber::cat {
+struct MessageTraceContext;
+}
+
 namespace fiber::event {
 class EventLoopGroup;
 }
@@ -54,9 +58,15 @@ public:
 
     // One detection attempt over the extracted texts. Runs on a worker loop of
     // the group passed at construction; never retries. `pool` is the request
-    // arena backing response parsing and any temporary copies.
-    [[nodiscard]] async::Task<SensitiveDetectResult>
-    detect(const SensitiveTextExtraction &texts, const SensitiveDetectMeta &meta, mem::BufPool &pool) noexcept;
+    // arena backing response parsing and any temporary copies. `cat_context`
+    // and `trace_state` propagate the request trace as HI-TRACE-ID/
+    // HI-SPAN-ID-PARENT/HI-SPAN-ID/tracestate headers (best effort, same
+    // contract as the provider and rate-limit remotes); propagation failure
+    // never affects the verdict.
+    [[nodiscard]] async::Task<SensitiveDetectResult> detect(const SensitiveTextExtraction &texts,
+                                                            const SensitiveDetectMeta &meta, mem::BufPool &pool,
+                                                            const cat::MessageTraceContext *cat_context = nullptr,
+                                                            std::string_view trace_state = {}) noexcept;
 
 private:
     struct Endpoint {
