@@ -37,6 +37,12 @@ constexpr std::string_view kUserTokenUsageFamily = "user_token_usage";
 constexpr std::string_view kProviderTokenUsageFamily = "provider_token_usage";
 constexpr std::size_t kMaxUserTokenUsageSeries = 4096;
 constexpr std::size_t kMaxProviderTokenUsageSeries = 2048;
+constexpr std::string_view kSensitiveFilterModelMetric = "ai_server_sensitive_filter_model_total";
+constexpr std::string_view kSensitiveFilterModelFamily = "sensitive_filter_model";
+constexpr std::size_t kMaxSensitiveFilterModelSeries = 1024;
+constexpr std::array<std::string_view, 2> kSensitiveModeNames{"dry_run", "block"};
+constexpr std::array<std::string_view, sensitive_outcome_count()> kSensitiveOutcomeNames{"allowed", "blocked", "error",
+                                                                                         "no_endpoint", "oversize"};
 constexpr std::size_t kMetricsChunkBytes = 4 * 1024;
 constexpr std::uint64_t kNanosecondsPerSecond = 1'000'000'000;
 
@@ -207,9 +213,10 @@ private:
     return true;
 }
 
+template<std::size_t N>
 [[nodiscard]] bool append_labeled_metric(BoundedTextBuilder &output, std::string_view name, std::string_view help,
-                                         std::string_view type, const std::array<std::string_view, 2> &families,
-                                         const std::array<std::uint64_t, 2> &values) noexcept {
+                                         std::string_view type, const std::array<std::string_view, N> &families,
+                                         const std::array<std::uint64_t, N> &values) noexcept {
     if (!output.append("# HELP ") || !output.append(name) || !output.append(" ") || !output.append(help) ||
         !output.append("\n# TYPE ") || !output.append(name) || !output.append(" ") || !output.append(type) ||
         !output.append("\n")) {
@@ -224,15 +231,20 @@ private:
     return true;
 }
 
-[[nodiscard]] bool append_dynamic_series_diagnostics(BoundedTextBuilder &output,
-                                                     const prometheus::DynamicSeriesDiagnostics &user,
-                                                     const prometheus::DynamicSeriesDiagnostics &provider) noexcept {
-    constexpr std::array<std::string_view, 2> kDynamicFamilies{kUserTokenUsageFamily, kProviderTokenUsageFamily};
-    const std::array<std::uint64_t, 2> active_series{user.active_series, provider.active_series};
-    const std::array<std::uint64_t, 2> capacity{user.capacity, provider.capacity};
-    const std::array<std::uint64_t, 2> storage_bytes{user.storage_bytes, provider.storage_bytes};
-    const std::array<std::uint64_t, 2> evictions{user.evictions, provider.evictions};
-    const std::array<std::uint64_t, 2> creation_failures{user.creation_failures, provider.creation_failures};
+[[nodiscard]] bool
+append_dynamic_series_diagnostics(BoundedTextBuilder &output, const prometheus::DynamicSeriesDiagnostics &user,
+                                  const prometheus::DynamicSeriesDiagnostics &provider,
+                                  const prometheus::DynamicSeriesDiagnostics &sensitive_filter_model) noexcept {
+    constexpr std::array<std::string_view, 3> kDynamicFamilies{kUserTokenUsageFamily, kProviderTokenUsageFamily,
+                                                               kSensitiveFilterModelFamily};
+    const std::array<std::uint64_t, 3> active_series{user.active_series, provider.active_series,
+                                                     sensitive_filter_model.active_series};
+    const std::array<std::uint64_t, 3> capacity{user.capacity, provider.capacity, sensitive_filter_model.capacity};
+    const std::array<std::uint64_t, 3> storage_bytes{user.storage_bytes, provider.storage_bytes,
+                                                     sensitive_filter_model.storage_bytes};
+    const std::array<std::uint64_t, 3> evictions{user.evictions, provider.evictions, sensitive_filter_model.evictions};
+    const std::array<std::uint64_t, 3> creation_failures{user.creation_failures, provider.creation_failures,
+                                                         sensitive_filter_model.creation_failures};
     return append_labeled_metric(output, "ai_server_metrics_dynamic_active_series",
                                  "Active dynamic metric series per family.", "gauge", kDynamicFamilies,
                                  active_series) &&
@@ -319,6 +331,20 @@ void AiServerMetrics::Worker::sensitive_filter(LlmWireProtocol protocol, Sensiti
         return;
     }
     sensitive_filters_[(protocol_index(protocol) * 2 + mode_index) * sensitive_outcome_count() + outcome_index].inc();
+}
+
+void AiServerMetrics::Worker::sensitive_filter_model(std::string_view model, SensitiveFilterMode mode,
+                                                     SensitiveDetectOutcome outcome) noexcept {
+    const std::size_t mode_index = mode == SensitiveFilterMode::DryRun ? 0 : 1;
+    const std::size_t outcome_index = static_cast<std::size_t>(outcome);
+    if (outcome_index >= sensitive_outcome_count() || model.empty()) {
+        return;
+    }
+    FIBER_ASSERT(owner_ != nullptr && owner_->sensitive_filter_models_);
+    // Best-effort model split over an LRU-bounded store: drops under capacity
+    // pressure are acceptable because the protocol aggregate above is exact.
+    (void) owner_->sensitive_filter_models_->inc(std::array<std::string_view, 3>{
+            model, kSensitiveModeNames[mode_index], kSensitiveOutcomeNames[outcome_index]});
 }
 
 void AiServerMetrics::Worker::sensitive_filter_latency(LlmWireProtocol protocol,
@@ -430,35 +456,40 @@ bool AiServerMetrics::initialize(event::EventLoopGroup &worker_group) {
                                                          "Responses state requests normalized.",
                                                          std::array<std::string_view, 1>{"field"});
     constexpr std::array<std::string_view, 3> kSensitiveLabels{"protocol", "mode", "outcome"};
-    constexpr std::array<std::string_view, 2> kSensitiveModes{"dry_run", "block"};
-    constexpr std::array<std::string_view, sensitive_outcome_count()> kSensitiveOutcomes{"allowed", "blocked", "error",
-                                                                                         "no_endpoint", "oversize"};
     auto sensitive_filters = registry_.register_counter("ai_server_sensitive_filter_total",
                                                         "Sensitive information filter outcomes.", kSensitiveLabels);
+    auto sensitive_filter_models = registry_.register_counter(
+            kSensitiveFilterModelMetric, "Sensitive information filter outcomes by model, mode, and outcome.",
+            std::array<std::string_view, 3>{"model", "mode", "outcome"},
+            prometheus::SeriesOptions{
+                    .mode = prometheus::SeriesMode::Lru,
+                    .max_series = kMaxSensitiveFilterModelSeries,
+            });
     constexpr std::array<std::uint64_t, 10> kSensitiveLatencyBounds{
             1000, 5000, 10000, 25000, 50000, 100000, 250000, 500000, 1000000, 2000000,
     };
     auto sensitive_latency = registry_.register_histogram("ai_server_sensitive_filter_latency_seconds",
                                                           "Sensitive detection call latency.", kSensitiveLatencyBounds,
                                                           prometheus::HistogramUnit::Microseconds, kProtocolLabel);
-    if (!responses_results || !responses_rewrites || !sensitive_filters || !sensitive_latency)
+    if (!responses_results || !responses_rewrites || !sensitive_filters || !sensitive_filter_models ||
+        !sensitive_latency)
         return false;
-    std::array<prometheus::SeriesId, kProtocolNames.size() * kSensitiveModes.size() * kSensitiveOutcomes.size()>
+    std::array<prometheus::SeriesId, kProtocolNames.size() * kSensitiveModeNames.size() * kSensitiveOutcomeNames.size()>
             sensitive_series;
     std::array<prometheus::SeriesId, kProtocolNames.size()> sensitive_latency_series;
     for (std::size_t protocol = 0; protocol < kProtocolNames.size(); ++protocol) {
-        for (std::size_t mode = 0; mode < kSensitiveModes.size(); ++mode) {
-            for (std::size_t outcome = 0; outcome < kSensitiveOutcomes.size(); ++outcome) {
+        for (std::size_t mode = 0; mode < kSensitiveModeNames.size(); ++mode) {
+            for (std::size_t outcome = 0; outcome < kSensitiveOutcomeNames.size(); ++outcome) {
                 auto id = registry_.register_series(*sensitive_filters, std::array<std::string_view, 3>{
                                                                                 kProtocolNames[protocol],
-                                                                                kSensitiveModes[mode],
-                                                                                kSensitiveOutcomes[outcome],
+                                                                                kSensitiveModeNames[mode],
+                                                                                kSensitiveOutcomeNames[outcome],
                                                                         });
                 if (!id) {
                     return false;
                 }
-                sensitive_series[(protocol * kSensitiveModes.size() + mode) * kSensitiveOutcomes.size() + outcome] =
-                        *id;
+                sensitive_series[(protocol * kSensitiveModeNames.size() + mode) * kSensitiveOutcomeNames.size() +
+                                 outcome] = *id;
             }
         }
         auto latency_id = registry_.register_series(*sensitive_latency,
@@ -667,11 +698,13 @@ bool AiServerMetrics::initialize(event::EventLoopGroup &worker_group) {
 
     auto user_dynamic = registry_.dynamic_counter(*user_token_usage);
     auto provider_dynamic = registry_.dynamic_counter(*provider_token_usage);
-    if (!user_dynamic || !provider_dynamic) {
+    auto sensitive_models_dynamic = registry_.dynamic_counter(*sensitive_filter_models);
+    if (!user_dynamic || !provider_dynamic || !sensitive_models_dynamic) {
         return false;
     }
     user_token_usage_.emplace(*user_dynamic);
     provider_token_usage_.emplace(*provider_dynamic);
+    sensitive_filter_models_.emplace(*sensitive_models_dynamic);
 
     workers_.resize(worker_group.size());
     for (std::size_t worker_index = 0; worker_index < workers_.size(); ++worker_index) {
@@ -842,7 +875,8 @@ AiServerMetrics::collect(TokenRateLimiterStats limiter_stats, std::size_t cluste
                       cluster_nodes) ||
         !append_process_metrics(output) ||
         !append_dynamic_series_diagnostics(output, user_token_usage_->diagnostics(),
-                                           provider_token_usage_->diagnostics())) {
+                                           provider_token_usage_->diagnostics(),
+                                           sensitive_filter_models_->diagnostics())) {
         co_return std::unexpected(output.error());
     }
     if (audit_stats && (!append_counter(output, "ai_server_audit_written_records_total", "LLM audit records written.",

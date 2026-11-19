@@ -103,6 +103,11 @@ public:
         // section 9).
         void sensitive_filter(LlmWireProtocol protocol, SensitiveFilterMode mode,
                               SensitiveDetectOutcome outcome) noexcept;
+        // Per-model split of the same outcomes over a capacity-bounded dynamic
+        // series family (ai_server_sensitive_filter_model_total{model,mode,
+        // outcome}); the aggregate above stays exact when this drops.
+        void sensitive_filter_model(std::string_view model, SensitiveFilterMode mode,
+                                    SensitiveDetectOutcome outcome) noexcept;
         void sensitive_filter_latency(LlmWireProtocol protocol, std::chrono::microseconds duration) noexcept;
         void token_usage(std::string_view username, std::string_view provider_name, LlmWireProtocol protocol,
                          const LlmTokenUsage &usage) noexcept;
@@ -167,6 +172,7 @@ private:
     prometheus::MetricsRegistry registry_;
     std::optional<prometheus::DynamicCounter> user_token_usage_;
     std::optional<prometheus::DynamicCounter> provider_token_usage_;
+    std::optional<prometheus::DynamicCounter> sensitive_filter_models_;
     std::vector<Worker> workers_;
     std::atomic<std::uint64_t> config_generation_{0};
     bool collecting_stopped_ = false;

@@ -63,6 +63,9 @@ TEST(SensitiveFilterIntegrationTest, DryRunHitForwardsAndRecordsLabelsWithoutCoo
     EXPECT_NE(metrics->find("ai_server_sensitive_filter_total{protocol=\"openai\",mode=\"dry_run\","
                             "outcome=\"allowed\"} 1"),
               std::string::npos);
+    EXPECT_NE(metrics->find("ai_server_sensitive_filter_model_total{model=\"logical\",mode=\"dry_run\","
+                            "outcome=\"allowed\"} 1"),
+              std::string::npos);
     EXPECT_NE(metrics->find("ai_server_sensitive_filter_endpoints 1"), std::string::npos);
     EXPECT_NE(metrics->find("ai_server_sensitive_filter_latency_seconds_count{protocol=\"openai\"} 1"),
               std::string::npos);
@@ -129,6 +132,9 @@ TEST(SensitiveFilterIntegrationTest, BlockHitReturns400ForEveryProtocolWithoutRa
     EXPECT_NE(metrics->find("ai_server_sensitive_filter_total{protocol=\"openai-embedding\",mode=\"block\","
                             "outcome=\"blocked\"} 1"),
               std::string::npos);
+    EXPECT_NE(metrics->find("ai_server_sensitive_filter_model_total{model=\"logical\",mode=\"block\","
+                            "outcome=\"blocked\"} 4"),
+              std::string::npos);
 }
 
 TEST(SensitiveFilterIntegrationTest, BlockModeForwardsCleanVerdicts) {
@@ -152,6 +158,9 @@ TEST(SensitiveFilterIntegrationTest, BlockModeForwardsCleanVerdicts) {
     auto metrics = fixture.settlement_metrics();
     ASSERT_TRUE(metrics);
     EXPECT_NE(metrics->find("ai_server_sensitive_filter_total{protocol=\"openai\",mode=\"block\","
+                            "outcome=\"allowed\"} 1"),
+              std::string::npos);
+    EXPECT_NE(metrics->find("ai_server_sensitive_filter_model_total{model=\"logical\",mode=\"block\","
                             "outcome=\"allowed\"} 1"),
               std::string::npos);
 }
@@ -186,6 +195,9 @@ TEST(SensitiveFilterIntegrationTest, DetectorTimeoutFailsOpen) {
     EXPECT_NE(metrics->find("ai_server_sensitive_filter_total{protocol=\"openai\",mode=\"block\","
                             "outcome=\"error\"} 1"),
               std::string::npos);
+    EXPECT_NE(metrics->find("ai_server_sensitive_filter_model_total{model=\"logical\",mode=\"block\","
+                            "outcome=\"error\"} 1"),
+              std::string::npos);
 }
 
 TEST(SensitiveFilterIntegrationTest, DetectorBadVerdictAndHttpErrorFailOpen) {
@@ -216,6 +228,9 @@ TEST(SensitiveFilterIntegrationTest, DetectorBadVerdictAndHttpErrorFailOpen) {
     EXPECT_NE(metrics->find("ai_server_sensitive_filter_total{protocol=\"openai\",mode=\"dry_run\","
                             "outcome=\"error\"} 2"),
               std::string::npos);
+    EXPECT_NE(metrics->find("ai_server_sensitive_filter_model_total{model=\"logical\",mode=\"dry_run\","
+                            "outcome=\"error\"} 2"),
+              std::string::npos);
 }
 
 TEST(SensitiveFilterIntegrationTest, MissingEndpointsForwardWithoutCalling) {
@@ -239,6 +254,9 @@ TEST(SensitiveFilterIntegrationTest, MissingEndpointsForwardWithoutCalling) {
     auto metrics = fixture.settlement_metrics();
     ASSERT_TRUE(metrics);
     EXPECT_NE(metrics->find("ai_server_sensitive_filter_total{protocol=\"openai\",mode=\"block\","
+                            "outcome=\"no_endpoint\"} 1"),
+              std::string::npos);
+    EXPECT_NE(metrics->find("ai_server_sensitive_filter_model_total{model=\"logical\",mode=\"block\","
                             "outcome=\"no_endpoint\"} 1"),
               std::string::npos);
     EXPECT_NE(metrics->find("ai_server_sensitive_filter_endpoints 0"), std::string::npos);
@@ -268,6 +286,9 @@ TEST(SensitiveFilterIntegrationTest, OversizeTextsSkipDetectionEntirely) {
     auto metrics = fixture.settlement_metrics();
     ASSERT_TRUE(metrics);
     EXPECT_NE(metrics->find("ai_server_sensitive_filter_total{protocol=\"openai\",mode=\"block\","
+                            "outcome=\"oversize\"} 1"),
+              std::string::npos);
+    EXPECT_NE(metrics->find("ai_server_sensitive_filter_model_total{model=\"logical\",mode=\"block\","
                             "outcome=\"oversize\"} 1"),
               std::string::npos);
 }
@@ -305,7 +326,13 @@ TEST(SensitiveFilterIntegrationTest, ConsecutiveFailuresEjectEndpointThenNoEndpo
     EXPECT_NE(metrics->find("ai_server_sensitive_filter_total{protocol=\"openai\",mode=\"dry_run\","
                             "outcome=\"error\"} 3"),
               std::string::npos);
+    EXPECT_NE(metrics->find("ai_server_sensitive_filter_model_total{model=\"logical\",mode=\"dry_run\","
+                            "outcome=\"error\"} 3"),
+              std::string::npos);
     EXPECT_NE(metrics->find("ai_server_sensitive_filter_total{protocol=\"openai\",mode=\"dry_run\","
+                            "outcome=\"no_endpoint\"} 1"),
+              std::string::npos);
+    EXPECT_NE(metrics->find("ai_server_sensitive_filter_model_total{model=\"logical\",mode=\"dry_run\","
                             "outcome=\"no_endpoint\"} 1"),
               std::string::npos);
 }
@@ -332,6 +359,9 @@ TEST(SensitiveFilterIntegrationTest, EmptyExtractionSkipsDetectionAndCountsAllow
     auto metrics = fixture.settlement_metrics();
     ASSERT_TRUE(metrics);
     EXPECT_NE(metrics->find("ai_server_sensitive_filter_total{protocol=\"openai\",mode=\"dry_run\","
+                            "outcome=\"allowed\"} 1"),
+              std::string::npos);
+    EXPECT_NE(metrics->find("ai_server_sensitive_filter_model_total{model=\"logical\",mode=\"dry_run\","
                             "outcome=\"allowed\"} 1"),
               std::string::npos);
     EXPECT_NE(metrics->find("ai_server_sensitive_filter_latency_seconds_count{protocol=\"openai\"} 0"),

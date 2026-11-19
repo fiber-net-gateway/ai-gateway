@@ -255,10 +255,19 @@ block 模式命中时，走现有协议感知错误通道（OpenAI 信封 / Anth
 指标（`AiServerMetrics`，命名沿用 `ai_server_` 前缀惯例）：
 
 | 指标                                         | 类型      | 标签                          | 说明                                                                                           |
-| -------------------------------------------- | --------- | ----------------------------- | ---------------------------------------------------------------------------------------------- |
+| -------------------------------------------- | --------- | ----------------------------- | ------------------------------------------------------------------------------ |
 | `ai_server_sensitive_filter_total`           | counter   | `protocol`、`mode`、`outcome` | outcome ∈ `allowed` / `blocked` / `error` / `no_endpoint` / `oversize`（disable 的模型不计数） |
+| `ai_server_sensitive_filter_model_total`     | counter（动态 LRU 序列，容量 1024） | `model`、`mode`、`outcome`    | 同一 outcome 的按模型拆分；容量压力下丢弃时上面的 protocol 聚合仍然精确（丢弃可见于 `ai_server_metrics_dynamic_*` 诊断指标） |
 | `ai_server_sensitive_filter_latency_seconds` | histogram | `protocol`                    | 检测调用端到端耗时（含超时样本；未发起调用不计入）                                             |
 | `ai_server_sensitive_filter_endpoints`       | gauge     | —                             | 当前健康端点数                                                                                 |
+
+CAT（与 `LLM.Provider` 事务同模式，挂在请求根事务下）：
+
+- 事务 type `LLM.Sensitive`，name 为**逻辑模型名**（如 `volces-glm5`）。
+- data 字段（空格分隔 `k=v`）：`mode`、`outcome`、`hits`、`labels`（逗号连接）、
+  `rule_version`、`detect_us`；与审计同纪律——**绝不携带命中文本、坐标、replace 值**。
+- 状态：`allowed`/`blocked` 为 Success（block 是检测成功的正向判定）；`error`/
+  `no_endpoint`/`oversize` 为 Fail。时长为检测调用端到端耗时（未发起调用为 0）。
 
 审计（`LlmRequestAudit` 新增可选嵌套对象 `sensitive_filter`，schema_version 保持 6 的
 增量字段，无原文；disable 模式不写该对象）：

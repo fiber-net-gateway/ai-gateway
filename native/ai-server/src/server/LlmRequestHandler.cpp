@@ -1020,6 +1020,57 @@ public:
         return std::move(*transaction);
     }
 
+    [[nodiscard]] cat::Transaction start_sensitive_transaction(std::string_view model_name) noexcept {
+        if (!cat_transaction_ || !cat_transaction_->valid()) {
+            return {};
+        }
+        auto transaction = cat_transaction_->start_transaction("LLM.Sensitive", model_name);
+        if (!transaction) {
+            return {};
+        }
+        return std::move(*transaction);
+    }
+
+    // Completes the sensitive detection CAT transaction after audit.sensitive() stored the
+    // verdict fields. Allowed/blocked are successful detections (block is a positive verdict,
+    // not a transport failure); error/no_endpoint/oversize complete as failures. Never carries
+    // hit text, coordinates, or replacement suggestions.
+    void sensitive_completed(cat::Transaction &cat_sensitive_transaction, SensitiveDetectOutcome outcome,
+                             std::chrono::microseconds detect_duration) noexcept {
+        if (!cat_sensitive_transaction.valid()) {
+            return;
+        }
+        std::string data;
+        const std::string_view labels = sensitive_labels_.view();
+        const std::string_view rule_version = sensitive_rule_version_.view();
+        data.reserve(labels.size() + rule_version.size() + 96);
+        data.append("mode=");
+        data.append(sensitive_mode_);
+        data.append(" outcome=");
+        data.append(sensitive_outcome_);
+        data.append(" hits=");
+        std::array<char, 24> hits_text{};
+        const auto converted = std::to_chars(hits_text.data(), hits_text.data() + hits_text.size(), sensitive_hits_);
+        if (converted.ec == std::errc{}) {
+            data.append(hits_text.data(), converted.ptr);
+        }
+        if (!labels.empty()) {
+            data.append(" labels=");
+            data.append(labels);
+        }
+        if (!rule_version.empty()) {
+            data.append(" rule_version=");
+            data.append(rule_version);
+        }
+        append_cat_duration(data, "detect_us", detect_duration);
+        (void) cat_sensitive_transaction.add_data(data);
+        (void) cat_sensitive_transaction.set_duration(detect_duration);
+        (void) cat_sensitive_transaction.complete(outcome == SensitiveDetectOutcome::Allowed ||
+                                                                  outcome == SensitiveDetectOutcome::Blocked
+                                                          ? cat::status::Success
+                                                          : cat::status::Fail);
+    }
+
     void usage(const std::optional<LlmTokenUsage> &usage, const ResolvedProviderAttempt &attempt) noexcept {
         if (!usage) {
             return;
@@ -2578,9 +2629,11 @@ async::Task<void> LlmRequestHandler::handle(http::HttpExchange &exchange, LlmWir
     // consume no ticket. Scans the original body; rewrites happen later.
     if (sensitive_detector_ != nullptr && authorized->route->sensitive_filter != SensitiveFilterMode::Disable) {
         const SensitiveFilterMode sensitive_mode = authorized->route->sensitive_filter;
+        cat::Transaction cat_sensitive_transaction = audit.start_sensitive_transaction(authorized->model_name);
         SensitiveDetectResult verdict;
         SensitiveDetectOutcome outcome = SensitiveDetectOutcome::Error;
         SensitiveTextExtraction extraction;
+        std::chrono::microseconds sensitive_detect_duration{};
         const mem::IoBuf &sensitive_body = parsed->raw_body();
         const std::string_view sensitive_body_view(reinterpret_cast<const char *>(sensitive_body.readable_data()),
                                                    sensitive_body.readable());
@@ -2599,9 +2652,9 @@ async::Task<void> LlmRequestHandler::handle(http::HttpExchange &exchange, LlmWir
                 };
                 const auto sensitive_started = event::EventLoop::current().now();
                 verdict = co_await sensitive_detector_->detect(extraction, meta, exchange.pool());
-                metrics_->sensitive_filter_latency(protocol,
-                                                   std::chrono::duration_cast<std::chrono::microseconds>(
-                                                           event::EventLoop::current().now() - sensitive_started));
+                sensitive_detect_duration = std::chrono::duration_cast<std::chrono::microseconds>(
+                        event::EventLoop::current().now() - sensitive_started);
+                metrics_->sensitive_filter_latency(protocol, sensitive_detect_duration);
                 outcome = verdict.outcome;
             }
         } else if (extraction.segment_count == 0 && extraction.segments != nullptr) {
@@ -2613,6 +2666,8 @@ async::Task<void> LlmRequestHandler::handle(http::HttpExchange &exchange, LlmWir
         }
         audit.sensitive(sensitive_mode, outcome, verdict.hit_count, verdict.labels_view(), verdict.rule_version_view());
         metrics_->sensitive_filter(protocol, sensitive_mode, outcome);
+        metrics_->sensitive_filter_model(authorized->model_name, sensitive_mode, outcome);
+        audit.sensitive_completed(cat_sensitive_transaction, outcome, sensitive_detect_duration);
         if (outcome == SensitiveDetectOutcome::Blocked) {
             co_await send_error(exchange, cat_request, protocol,
                                 LlmError{
