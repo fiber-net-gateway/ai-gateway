@@ -41,7 +41,7 @@ TEST(SensitiveFilterIntegrationTest, DryRunHitForwardsAndRecordsLabelsWithoutCoo
     ASSERT_TRUE(fixture.wait_for_detector_calls(1));
     const auto detector = fixture.observed_detector();
     ASSERT_EQ(detector.size(), 1u);
-    EXPECT_EQ(detector[0].path, "/api/v1/detect");
+    EXPECT_EQ(detector[0].path, "/sensitive-app/api/v1/detect");
     EXPECT_EQ(detector[0].authorization, "Bearer detector-loopback-token");
     EXPECT_NE(detector[0].body.find(R"("texts":["call 13800138000"])"), std::string::npos);
     EXPECT_NE(detector[0].body.find(R"("user":"alice")"), std::string::npos);

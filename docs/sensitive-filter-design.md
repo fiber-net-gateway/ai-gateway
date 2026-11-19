@@ -164,9 +164,11 @@ selection_tokens`）、外部可用性谓词。
 ## 5. 检测服务调用契约
 
 完整接口契约见 **`docs/sensitive-app-detect-api.md`**（v1 草案，网关侧提案，待
-sensitive-app 团队评审后固化）。要点：
+sensitive-app 团队评审后固化；2026-11-19 已对 daily-p2 实例完成直连联调，实测差异
+在该文档内标注）。要点：
 
-- `POST /api/v1/detect`，HTTP/1.1 keep-alive，UTF-8 JSON，纯函数无状态；每请求至多
+- `POST /sensitive-app/api/v1/detect`（应用带 `/sensitive-app` 上下文前缀，实测
+  确认），HTTP/1.1，UTF-8 JSON，纯函数无状态；每请求至多
   一次调用，网关不重试。
 - 请求：`texts`（从请求体提取的文本片段数组，≤1024 段、Σ≤1 MiB）+ 可选
   `request_id`（复用审计关联 id，跨服务对账）+ 可选 `meta` 上下文容器（v1 含

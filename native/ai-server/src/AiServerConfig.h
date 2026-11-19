@@ -32,7 +32,7 @@ using LocalIpv4Detector = std::expected<net::LocalIpv4Selection, net::LocalIpv4E
 struct SensitiveAppSettings {
     std::string service{"sensitive-app.app"};
     std::string group{"DEFAULT_GROUP"};
-    std::string path{"/api/v1/detect"};
+    std::string path{"/sensitive-app/api/v1/detect"};
     std::string token;
     std::chrono::milliseconds connect_timeout{1000};
     std::chrono::milliseconds request_timeout{2000};

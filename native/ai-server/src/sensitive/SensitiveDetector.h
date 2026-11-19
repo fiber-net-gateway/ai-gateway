@@ -15,8 +15,9 @@ namespace fiber::ai_server {
 // per-model models configuration.
 
 struct SensitiveDetectorOptions {
-    // Request path on the detector service (contract: /api/v1/detect).
-    std::string path{"/api/v1/detect"};
+    // Request path on the detector service (contract: /sensitive-app/api/v1/detect,
+    // confirmed against the live daily-p2 instance 2026-11-19).
+    std::string path{"/sensitive-app/api/v1/detect"};
     // Optional bearer token; empty disables the Authorization header.
     std::string token;
     std::chrono::milliseconds connect_timeout{1000};
