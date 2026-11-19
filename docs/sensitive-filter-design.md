@@ -280,8 +280,9 @@ CAT（与 `LLM.Provider` 事务同模式，挂在请求根事务下）：
 | `sensitive_filter.rule_version` | 检测服务返回的规则版本（缺失为 null）                        |
 | `sensitive_filter.labels`       | 检测服务返回的标签摘要（仅标签名，**绝不包含命中文本片段**） |
 
-Grafana 面板（business 维度）后续单独提交：按模型/模式的拦截率、错误率、P99 检测延
-迟、端点数。
+Grafana 面板已提交至 `native/ai-server/docs/grafana/ai-server-business-dashboard.json`：
+端点数、检测调用速率、全局拦截率、检测失败占比四个 stat，按模型（含模式）的判定速
+率与拦截率、检测延迟 P50/P99、失败 outcome 拆分四个时序面板。
 
 ## 10. 安全与合规考量
 

@@ -798,67 +798,6 @@
         "type": "prometheus",
         "uid": "prometheus-2"
       },
-      "description": "当前时间范围内每个用户的累计 token 总量（全部 token_type 之和，跨实例求和），取前 40 位用户，从高到低排列。来自 ai_server_user_token_usage_total。",
-      "fieldConfig": {
-        "defaults": {
-          "color": {
-            "mode": "palette-classic"
-          },
-          "unit": "short",
-          "overrides": []
-        },
-        "overrides": []
-      },
-      "gridPos": {
-        "h": 9,
-        "w": 24,
-        "x": 0,
-        "y": 44
-      },
-      "id": 113,
-      "options": {
-        "barWidth": 0.8,
-        "groupWidth": 0.7,
-        "legend": {
-          "calcs": [],
-          "displayMode": "list",
-          "placement": "bottom",
-          "showLegend": false
-        },
-        "orientation": "auto",
-        "showValue": "auto",
-        "stacking": "none",
-        "tooltip": {
-          "mode": "multi",
-          "sort": "desc"
-        },
-        "xTickLabelRotation": 45,
-        "xTickLabelSpacing": 0
-      },
-      "targets": [
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "prometheus-2"
-          },
-          "editorMode": "code",
-          "exemplar": false,
-          "expr": "sort_desc(topk(40, sum by (username) (increase(ai_server_user_token_usage_total{job=\"fiber-ai_exporter\",instance=~\"$instance\"}[$__range]))))",
-          "format": "time_series",
-          "instant": true,
-          "legendFormat": "{{username}}",
-          "range": false,
-          "refId": "A"
-        }
-      ],
-      "title": "用户 Token 用量 Top-40（时间范围内累计）",
-      "type": "barchart"
-    },
-    {
-      "datasource": {
-        "type": "prometheus",
-        "uid": "prometheus-2"
-      },
       "description": "ai_server_provider_token_usage_total（动态 LRU 序列，容量 2048）按 provider_name 聚合。",
       "fieldConfig": {
         "defaults": {
@@ -1368,6 +1307,538 @@
         }
       ],
       "title": "SSE 失败与 Drain",
+      "type": "timeseries"
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus-2"
+      },
+      "description": "当前时间范围内每个用户的累计 token 总量（全部 token_type 之和，跨实例求和），取前 40 位用户，从高到低排列。来自 ai_server_user_token_usage_total。",
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "palette-classic"
+          },
+          "unit": "short",
+          "overrides": []
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 9,
+        "w": 24,
+        "x": 0,
+        "y": 44
+      },
+      "id": 113,
+      "options": {
+        "barWidth": 0.8,
+        "groupWidth": 0.7,
+        "legend": {
+          "calcs": [],
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": false
+        },
+        "orientation": "auto",
+        "showValue": "auto",
+        "stacking": "none",
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        },
+        "xTickLabelRotation": 45,
+        "xTickLabelSpacing": 0
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus-2"
+          },
+          "editorMode": "code",
+          "exemplar": false,
+          "expr": "sort_desc(topk(40, sum by (username) (increase(ai_server_user_token_usage_total{job=\"fiber-ai_exporter\",instance=~\"$instance\"}[$__range]))))",
+          "format": "time_series",
+          "instant": true,
+          "legendFormat": "{{username}}",
+          "range": false,
+          "refId": "A"
+        }
+      ],
+      "title": "用户 Token 用量 Top-40（时间范围内累计）",
+      "type": "barchart"
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus-2"
+      },
+      "description": "ai_server_sensitive_filter_endpoints：当前健康的 sensitive-app 检测端点数（nacos 发现）。为 0 时启用模型的请求全部按 no_endpoint 放行。",
+      "fieldConfig": {
+        "defaults": {
+          "mappings": [],
+          "decimals": 2,
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "red",
+                "value": null
+              },
+              {
+                "color": "green",
+                "value": 1
+              }
+            ]
+          },
+          "unit": "none"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 4,
+        "w": 6,
+        "x": 0,
+        "y": 53
+      },
+      "id": 23,
+      "options": {
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "auto",
+        "orientation": "auto",
+        "reduceOptions": {
+          "calcs": ["lastNotNull"],
+          "fields": "",
+          "values": false
+        },
+        "showPercentChange": false,
+        "textMode": "auto",
+        "wideLayout": true
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus-2"
+          },
+          "editorMode": "code",
+          "expr": "max(ai_server_sensitive_filter_endpoints{job=\"fiber-ai_exporter\",instance=~\"$instance\"})",
+          "legendFormat": "value",
+          "range": true,
+          "refId": "A"
+        }
+      ],
+      "title": "敏感检测端点数",
+      "type": "stat"
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus-2"
+      },
+      "description": "ai_server_sensitive_filter_latency_seconds_count 的速率：实际发起检测调用的频率（未发起调用的不计入）。",
+      "fieldConfig": {
+        "defaults": {
+          "mappings": [],
+          "decimals": 2,
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "yellow",
+                "value": 100
+              },
+              {
+                "color": "red",
+                "value": 500
+              }
+            ]
+          },
+          "unit": "reqps"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 4,
+        "w": 6,
+        "x": 6,
+        "y": 53
+      },
+      "id": 24,
+      "options": {
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "auto",
+        "orientation": "auto",
+        "reduceOptions": {
+          "calcs": ["lastNotNull"],
+          "fields": "",
+          "values": false
+        },
+        "showPercentChange": false,
+        "textMode": "auto",
+        "wideLayout": true
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus-2"
+          },
+          "editorMode": "code",
+          "expr": "sum(rate(ai_server_sensitive_filter_latency_seconds_count{job=\"fiber-ai_exporter\",instance=~\"$instance\",protocol=~\"$protocol\"}[$__rate_interval]))",
+          "legendFormat": "value",
+          "range": true,
+          "refId": "A"
+        }
+      ],
+      "title": "敏感检测调用速率",
+      "type": "stat"
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus-2"
+      },
+      "description": "blocked 占全部敏感过滤判定（allowed/blocked/error/no_endpoint/oversize）的比例；dry_run 模式恒为 0。",
+      "fieldConfig": {
+        "defaults": {
+          "mappings": [],
+          "decimals": 2,
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          },
+          "unit": "percent"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 4,
+        "w": 6,
+        "x": 12,
+        "y": 53
+      },
+      "id": 25,
+      "options": {
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "auto",
+        "orientation": "auto",
+        "reduceOptions": {
+          "calcs": ["lastNotNull"],
+          "fields": "",
+          "values": false
+        },
+        "showPercentChange": false,
+        "textMode": "auto",
+        "wideLayout": true
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus-2"
+          },
+          "editorMode": "code",
+          "expr": "100 * sum(rate(ai_server_sensitive_filter_model_total{job=\"fiber-ai_exporter\",instance=~\"$instance\"}{outcome=\"blocked\"}[$__rate_interval])) / clamp_min(sum(rate(ai_server_sensitive_filter_model_total{job=\"fiber-ai_exporter\",instance=~\"$instance\"}[$__rate_interval])), 1e-9)",
+          "legendFormat": "value",
+          "range": true,
+          "refId": "A"
+        }
+      ],
+      "title": "敏感拦截率",
+      "type": "stat"
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus-2"
+      },
+      "description": "error / no_endpoint / oversize 占全部敏感过滤判定的比例。失败固定放行（fail-open），占比升高意味着检测静默失效。",
+      "fieldConfig": {
+        "defaults": {
+          "mappings": [],
+          "decimals": 2,
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "yellow",
+                "value": 1
+              },
+              {
+                "color": "red",
+                "value": 10
+              }
+            ]
+          },
+          "unit": "percent"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 4,
+        "w": 6,
+        "x": 18,
+        "y": 53
+      },
+      "id": 26,
+      "options": {
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "auto",
+        "orientation": "auto",
+        "reduceOptions": {
+          "calcs": ["lastNotNull"],
+          "fields": "",
+          "values": false
+        },
+        "showPercentChange": false,
+        "textMode": "auto",
+        "wideLayout": true
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus-2"
+          },
+          "editorMode": "code",
+          "expr": "100 * sum(rate(ai_server_sensitive_filter_model_total{job=\"fiber-ai_exporter\",instance=~\"$instance\"}{outcome=~\"error|no_endpoint|oversize\"}[$__rate_interval])) / clamp_min(sum(rate(ai_server_sensitive_filter_model_total{job=\"fiber-ai_exporter\",instance=~\"$instance\"}[$__rate_interval])), 1e-9)",
+          "legendFormat": "value",
+          "range": true,
+          "refId": "A"
+        }
+      ],
+      "title": "敏感检测失败占比",
+      "type": "stat"
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus-2"
+      },
+      "description": "ai_server_sensitive_filter_model_total{model,mode,outcome}：每个逻辑模型的敏感过滤判定速率（disable 的模型不计数）。",
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "palette-classic"
+          },
+          "unit": "reqps"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 57
+      },
+      "id": 27,
+      "options": {
+        "legend": {
+          "calcs": ["lastNotNull", "max"],
+          "displayMode": "table",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus-2"
+          },
+          "editorMode": "code",
+          "expr": "sum by (model, mode, outcome) (rate(ai_server_sensitive_filter_model_total{job=\"fiber-ai_exporter\",instance=~\"$instance\"}[$__rate_interval]))",
+          "legendFormat": "{{model}} · {{mode}} · {{outcome}}",
+          "range": true,
+          "refId": "A"
+        }
+      ],
+      "title": "敏感过滤结果（按模型、模式与结果）",
+      "type": "timeseries"
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus-2"
+      },
+      "description": "每个逻辑模型的 blocked 判定占其全部判定的比例；dry_run 模型的曲线恒为 0。",
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "palette-classic"
+          },
+          "unit": "percent"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 57
+      },
+      "id": 28,
+      "options": {
+        "legend": {
+          "calcs": ["lastNotNull", "max"],
+          "displayMode": "table",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus-2"
+          },
+          "editorMode": "code",
+          "expr": "100 * sum by (model) (rate(ai_server_sensitive_filter_model_total{job=\"fiber-ai_exporter\",instance=~\"$instance\"}{outcome=\"blocked\"}[$__rate_interval])) / clamp_min(sum by (model) (rate(ai_server_sensitive_filter_model_total{job=\"fiber-ai_exporter\",instance=~\"$instance\"}[$__rate_interval])), 1e-9)",
+          "legendFormat": "{{model}}",
+          "range": true,
+          "refId": "A"
+        }
+      ],
+      "title": "敏感拦截率（按模型）",
+      "type": "timeseries"
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus-2"
+      },
+      "description": "ai_server_sensitive_filter_latency_seconds：检测调用端到端耗时的 P50 / P99（按协议；含超时样本）。",
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "palette-classic"
+          },
+          "unit": "s"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 65
+      },
+      "id": 29,
+      "options": {
+        "legend": {
+          "calcs": ["lastNotNull", "max"],
+          "displayMode": "table",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus-2"
+          },
+          "editorMode": "code",
+          "expr": "histogram_quantile(0.50, sum by (le, protocol) (rate(ai_server_sensitive_filter_latency_seconds_bucket{job=\"fiber-ai_exporter\",instance=~\"$instance\",protocol=~\"$protocol\"}[$__rate_interval])))",
+          "legendFormat": "{{protocol}} P50",
+          "range": true,
+          "refId": "A"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus-2"
+          },
+          "editorMode": "code",
+          "expr": "histogram_quantile(0.99, sum by (le, protocol) (rate(ai_server_sensitive_filter_latency_seconds_bucket{job=\"fiber-ai_exporter\",instance=~\"$instance\",protocol=~\"$protocol\"}[$__rate_interval])))",
+          "legendFormat": "{{protocol}} P99",
+          "range": true,
+          "refId": "A"
+        }
+      ],
+      "title": "敏感检测延迟分位数",
+      "type": "timeseries"
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus-2"
+      },
+      "description": "失败类 outcome 的速率拆分：error（调用失败/坏响应/超时）、no_endpoint（无健康端点）、oversize（超过文本上限不调用）。",
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "palette-classic"
+          },
+          "unit": "reqps"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 65
+      },
+      "id": 30,
+      "options": {
+        "legend": {
+          "calcs": ["lastNotNull", "max"],
+          "displayMode": "table",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus-2"
+          },
+          "editorMode": "code",
+          "expr": "sum by (outcome) (rate(ai_server_sensitive_filter_model_total{job=\"fiber-ai_exporter\",instance=~\"$instance\"}{outcome=~\"error|no_endpoint|oversize\"}[$__rate_interval]))",
+          "legendFormat": "{{outcome}}",
+          "range": true,
+          "refId": "A"
+        }
+      ],
+      "title": "敏感检测失败（按结果）",
       "type": "timeseries"
     }
   ],
