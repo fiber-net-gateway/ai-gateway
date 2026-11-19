@@ -39,8 +39,12 @@ public:
     using TimePoint = std::chrono::steady_clock::time_point;
 
     struct Options {
-        std::size_t max_fails = 3;
-        std::chrono::milliseconds fail_timeout = std::chrono::seconds(30);
+        // Provider rings are frequently single-instance (one model deployment),
+        // so the circuit must only open on sustained failure and must half-open
+        // again quickly; otherwise a slow upstream becomes a total blackout
+        // (every select fails fast with no_service_endpoint).
+        std::size_t max_fails = 20;
+        std::chrono::milliseconds fail_timeout = std::chrono::seconds(10);
         std::int64_t weight_precision = 1000;
         std::int64_t max_normalized_weight = 1'000'000;
         std::int64_t max_total_weight = 1'000'000'000;

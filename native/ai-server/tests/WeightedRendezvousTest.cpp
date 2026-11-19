@@ -158,6 +158,33 @@ TEST(WeightedRendezvousTest, CircuitOpensAndGenerationIsPinned) {
     EXPECT_NE(old->instance_id(), "new");
 }
 
+TEST(WeightedRendezvousTest, DefaultCircuitNeedsSustainedFailuresAndHalfOpensQuickly) {
+    WeightedRendezvous state;
+    const auto snapshot = service("v1", {instance("only", "10.0.0.1", 8080, 1.0)});
+    EXPECT_TRUE(state.update(*snapshot));
+
+    // Isolated failures (e.g. slow timeouts on the sole instance) must keep the
+    // instance selectable; the default circuit only opens on sustained failure.
+    const WeightedRendezvous::TimePoint now{};
+    for (std::size_t i = 0; i < 20; ++i) {
+        auto selected = state.select(7, {}, now);
+        ASSERT_TRUE(selected);
+        selected->report(InstanceReportOutcome::Failure, now);
+    }
+
+    auto opened = state.select(7, {}, now + 1ms);
+    ASSERT_FALSE(opened);
+    EXPECT_EQ(opened.error(), ServiceSelectError::NoAvailableInstance);
+
+    auto probed = state.select(7, {}, now + std::chrono::seconds(10) + 1ms);
+    ASSERT_TRUE(probed);
+    probed->report(InstanceReportOutcome::Success, now + std::chrono::seconds(10) + 1ms);
+
+    auto recovered = state.select(7, {}, now + std::chrono::seconds(10) + 2ms);
+    ASSERT_TRUE(recovered);
+    EXPECT_EQ(recovered->instance_id(), "only");
+}
+
 TEST(WeightedRendezvousTest, RejectsHostnameAndEmptySnapshots) {
     WeightedRendezvous state;
     auto snapshot = service("v1", {instance("hostname", "provider.internal", 8080, 1.0)});
