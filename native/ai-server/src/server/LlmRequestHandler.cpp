@@ -978,9 +978,12 @@ public:
 
     // Records the sensitive filter decision (design doc section 9). Only label
     // names and counts are retained; never hit text, coordinates or
-    // replacements. SensitiveFilterMode::Disable never reaches this call.
+    // replacements. The failure fields (endpoint/stage/io_error/status) are
+    // infrastructure metadata about the detector call, not user content.
+    // SensitiveFilterMode::Disable never reaches this call.
     void sensitive(SensitiveFilterMode mode, SensitiveDetectOutcome outcome, std::size_t hit_count,
-                   std::string_view labels, std::string_view rule_version) noexcept {
+                   std::string_view labels, std::string_view rule_version, std::string_view endpoint,
+                   SensitiveDetectFailureStage failure_stage, common::IoErr io_error, int status) noexcept {
         sensitive_mode_ = mode == SensitiveFilterMode::DryRun ? std::string_view("dry_run") : std::string_view("block");
         switch (outcome) {
             case SensitiveDetectOutcome::Allowed:
@@ -1002,9 +1005,26 @@ public:
                 sensitive_outcome_ = "error";
                 break;
         }
+        // Normalize an unset stage for failures decided before the detector
+        // call: extraction-oversize, missing endpoints, and failed text
+        // extraction have no instance-side stage of their own.
+        if (failure_stage == SensitiveDetectFailureStage::None && outcome != SensitiveDetectOutcome::Allowed &&
+            outcome != SensitiveDetectOutcome::Blocked) {
+            if (outcome == SensitiveDetectOutcome::Oversize) {
+                failure_stage = SensitiveDetectFailureStage::Oversize;
+            } else if (outcome == SensitiveDetectOutcome::NoEndpoint) {
+                failure_stage = SensitiveDetectFailureStage::NoEndpoint;
+            } else {
+                failure_stage = SensitiveDetectFailureStage::Extract;
+            }
+        }
+        sensitive_failure_stage_ = failure_stage;
+        sensitive_io_error_ = io_error;
+        sensitive_status_ = status;
         sensitive_hits_ = hit_count;
         sensitive_labels_.assign(labels);
         sensitive_rule_version_.assign(rule_version);
+        sensitive_endpoint_.assign(endpoint);
     }
 
     [[nodiscard]] std::string_view request_id() const noexcept { return request_id_; }
@@ -1033,8 +1053,9 @@ public:
 
     // Completes the sensitive detection CAT transaction after audit.sensitive() stored the
     // verdict fields. Allowed/blocked are successful detections (block is a positive verdict,
-    // not a transport failure); error/no_endpoint/oversize complete as failures. Never carries
-    // hit text, coordinates, or replacement suggestions.
+    // not a transport failure); error/no_endpoint/oversize complete as failures and carry one
+    // LLM.SensitiveError event naming the failed stage (mirroring LLM.UpstreamError on the
+    // provider transaction). Never carries hit text, coordinates, or replacement suggestions.
     void sensitive_completed(cat::Transaction &cat_sensitive_transaction, SensitiveDetectOutcome outcome,
                              std::chrono::microseconds detect_duration) noexcept {
         if (!cat_sensitive_transaction.valid()) {
@@ -1043,7 +1064,8 @@ public:
         std::string data;
         const std::string_view labels = sensitive_labels_.view();
         const std::string_view rule_version = sensitive_rule_version_.view();
-        data.reserve(labels.size() + rule_version.size() + 96);
+        const std::string_view endpoint = sensitive_endpoint_.view();
+        data.reserve(labels.size() + rule_version.size() + endpoint.size() + 96);
         data.append("mode=");
         data.append(sensitive_mode_);
         data.append(" outcome=");
@@ -1062,13 +1084,31 @@ public:
             data.append(" rule_version=");
             data.append(rule_version);
         }
+        if (!endpoint.empty()) {
+            data.append(" endpoint=");
+            data.append(endpoint);
+        }
         append_cat_duration(data, "detect_us", detect_duration);
         (void) cat_sensitive_transaction.add_data(data);
         (void) cat_sensitive_transaction.set_duration(detect_duration);
-        (void) cat_sensitive_transaction.complete(outcome == SensitiveDetectOutcome::Allowed ||
-                                                                  outcome == SensitiveDetectOutcome::Blocked
-                                                          ? cat::status::Success
-                                                          : cat::status::Fail);
+        const bool detected = outcome == SensitiveDetectOutcome::Allowed || outcome == SensitiveDetectOutcome::Blocked;
+        if (!detected) {
+            auto event = cat_sensitive_transaction.start_event(
+                    "LLM.SensitiveError", sensitive_detect_failure_stage_name(sensitive_failure_stage_));
+            if (event) {
+                if (!endpoint.empty()) {
+                    (void) event->add_data("endpoint", endpoint);
+                }
+                if (sensitive_io_error_ != common::IoErr::None) {
+                    (void) event->add_data("io_error", common::io_err_name(sensitive_io_error_));
+                }
+                if (sensitive_status_ > 0) {
+                    add_cat_integer(*event, "status", static_cast<std::int64_t>(sensitive_status_));
+                }
+                (void) event->complete(cat::status::Error);
+            }
+        }
+        (void) cat_sensitive_transaction.complete(detected ? cat::status::Success : cat::status::Fail);
     }
 
     void usage(const std::optional<LlmTokenUsage> &usage, const ResolvedProviderAttempt &attempt) noexcept {
@@ -1519,6 +1559,10 @@ private:
     std::string_view sensitive_outcome_;
     FixedAuditText<SensitiveDetectResult::kMaxLabelBytes> sensitive_labels_;
     FixedAuditText<SensitiveDetectResult::kMaxRuleVersionBytes> sensitive_rule_version_;
+    FixedAuditText<SensitiveDetectResult::kMaxEndpointBytes> sensitive_endpoint_;
+    SensitiveDetectFailureStage sensitive_failure_stage_ = SensitiveDetectFailureStage::None;
+    common::IoErr sensitive_io_error_ = common::IoErr::None;
+    int sensitive_status_ = 0;
     std::size_t sensitive_hits_ = 0;
     std::string_view capture_error_;
     int auth_reason_ = -1;
@@ -2664,7 +2708,8 @@ async::Task<void> LlmRequestHandler::handle(http::HttpExchange &exchange, LlmWir
             outcome == SensitiveDetectOutcome::Allowed) {
             outcome = SensitiveDetectOutcome::Blocked;
         }
-        audit.sensitive(sensitive_mode, outcome, verdict.hit_count, verdict.labels_view(), verdict.rule_version_view());
+        audit.sensitive(sensitive_mode, outcome, verdict.hit_count, verdict.labels_view(), verdict.rule_version_view(),
+                        verdict.endpoint_view(), verdict.failure_stage, verdict.io_error, verdict.status);
         metrics_->sensitive_filter(protocol, sensitive_mode, outcome);
         metrics_->sensitive_filter_model(authorized->model_name, sensitive_mode, outcome);
         audit.sensitive_completed(cat_sensitive_transaction, outcome, sensitive_detect_duration);

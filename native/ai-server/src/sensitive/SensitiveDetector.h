@@ -7,6 +7,8 @@
 #include <string>
 #include <string_view>
 
+#include <fiber/common/IoError.h>
+
 namespace fiber::ai_server {
 
 // Configuration and shared result vocabulary for the prompt sensitive-information
@@ -45,6 +47,58 @@ enum class SensitiveDetectOutcome : std::uint8_t {
     Count,
 };
 
+// Stage at which a detection attempt ended in a failure outcome. Mirrors the
+// provider failure-phase vocabulary: the name reaches CAT as the
+// LLM.SensitiveError event name; never carries hit text.
+enum class SensitiveDetectFailureStage : std::uint8_t {
+    None, // no failure (allowed/blocked)
+    Extract, // request-side text extraction failed before any call
+    NoEndpoint, // naming plane empty or every instance ejected
+    Oversize, // request would exceed the contract body budget
+    Alloc, // local serialization/allocation failure
+    Pool, // outbound connection pool acquire/emplace failure
+    Connect, // TCP connect to the selected instance failed
+    SendHeader, // request head write failed
+    WriteBody, // request body write failed
+    ReadHeader, // response head read failed (including timeout)
+    Status, // non-200 detector response
+    ReadBody, // response body read failed or exceeded the size bound
+    Parse, // 200 with a malformed or invalid verdict payload
+};
+
+[[nodiscard]] constexpr std::string_view
+sensitive_detect_failure_stage_name(SensitiveDetectFailureStage stage) noexcept {
+    switch (stage) {
+        case SensitiveDetectFailureStage::None:
+            return "none";
+        case SensitiveDetectFailureStage::Extract:
+            return "extract";
+        case SensitiveDetectFailureStage::NoEndpoint:
+            return "no_endpoint";
+        case SensitiveDetectFailureStage::Oversize:
+            return "oversize";
+        case SensitiveDetectFailureStage::Alloc:
+            return "alloc";
+        case SensitiveDetectFailureStage::Pool:
+            return "pool";
+        case SensitiveDetectFailureStage::Connect:
+            return "connect";
+        case SensitiveDetectFailureStage::SendHeader:
+            return "send_header";
+        case SensitiveDetectFailureStage::WriteBody:
+            return "write_body";
+        case SensitiveDetectFailureStage::ReadHeader:
+            return "read_header";
+        case SensitiveDetectFailureStage::Status:
+            return "status";
+        case SensitiveDetectFailureStage::ReadBody:
+            return "read_body";
+        case SensitiveDetectFailureStage::Parse:
+            return "parse";
+    }
+    return "none";
+}
+
 struct SensitiveDetectMeta {
     // BT1 principal (trusted, gateway-side); empty when absent.
     std::string_view user;
@@ -56,15 +110,27 @@ struct SensitiveDetectMeta {
 
 // Fixed-capacity digest of one detection result. Only label names and counts
 // are retained; hit text, offsets and replacement values never reach logs,
-// metrics or audit records (design doc section 9).
+// metrics or audit records (design doc section 9). The failure fields
+// (endpoint/stage/io_error/status) are infrastructure metadata about the
+// detector call, not user content.
 struct SensitiveDetectResult {
     static constexpr std::size_t kMaxLabels = 16;
     static constexpr std::size_t kMaxLabelBytes = 256;
     static constexpr std::size_t kMaxRuleVersionBytes = 64;
+    // "[ipv6-literal]:port" worst case is 49 bytes.
+    static constexpr std::size_t kMaxEndpointBytes = 64;
 
     SensitiveDetectOutcome outcome = SensitiveDetectOutcome::Allowed;
+    SensitiveDetectFailureStage failure_stage = SensitiveDetectFailureStage::None;
+    common::IoErr io_error = common::IoErr::None;
+    // Detector HTTP status when failure_stage is Status; 0 otherwise.
+    int status = 0;
     bool sensitive = false;
     std::size_t hit_count = 0;
+    // Selected instance as "ip:port" (bracketed for IPv6); empty when no
+    // instance was ever selected.
+    char endpoint[kMaxEndpointBytes]{};
+    std::size_t endpoint_bytes = 0;
     // Comma-separated distinct label names, capped.
     char labels[kMaxLabelBytes]{};
     std::size_t label_bytes = 0;
@@ -73,6 +139,15 @@ struct SensitiveDetectResult {
 
     [[nodiscard]] std::string_view labels_view() const noexcept { return {labels, label_bytes}; }
     [[nodiscard]] std::string_view rule_version_view() const noexcept { return {rule_version, rule_version_bytes}; }
+    [[nodiscard]] std::string_view endpoint_view() const noexcept { return {endpoint, endpoint_bytes}; }
+
+    void set_endpoint(std::string_view value) noexcept {
+        const std::size_t copy = value.size() < kMaxEndpointBytes ? value.size() : kMaxEndpointBytes;
+        for (std::size_t i = 0; i < copy; ++i) {
+            endpoint[i] = value[i];
+        }
+        endpoint_bytes = copy;
+    }
 };
 
 struct SensitiveDetectorStats {

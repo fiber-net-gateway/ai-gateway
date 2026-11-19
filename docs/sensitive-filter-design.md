@@ -265,9 +265,15 @@ CAT（与 `LLM.Provider` 事务同模式，挂在请求根事务下）：
 
 - 事务 type `LLM.Sensitive`，name 为**逻辑模型名**（如 `volces-glm5`）。
 - data 字段（空格分隔 `k=v`）：`mode`、`outcome`、`hits`、`labels`（逗号连接）、
-  `rule_version`、`detect_us`；与审计同纪律——**绝不携带命中文本、坐标、replace 值**。
+  `rule_version`、`endpoint`（本次选中的检测实例 `ip:port`，IPv6 带`[]`；未选到实例为空）、
+  `detect_us`；与审计同纪律——**绝不携带命中文本、坐标、replace 值**。
 - 状态：`allowed`/`blocked` 为 Success（block 是检测成功的正向判定）；`error`/
   `no_endpoint`/`oversize` 为 Fail。时长为检测调用端到端耗时（未发起调用为 0）。
+- 失败时事务内附一个 type `LLM.SensitiveError` 的 event（镜像 `LLM.UpstreamError`），
+  event name 为失败阶段：`extract`（请求侧文本抽取失败）/ `no_endpoint` / `oversize`
+  （发送前超限）/ `alloc` / `pool` / `connect` / `send_header` / `write_body` /
+  `read_header` / `status` / `read_body` / `parse`；event data 携带 `endpoint`、
+  `io_error`（IoErr 词表，有才写）、`status`（阶段为 status 时的 HTTP 码），状态 Error。
 
 审计（`LlmRequestAudit` 新增可选嵌套对象 `sensitive_filter`，schema_version 保持 6 的
 增量字段，无原文；disable 模式不写该对象）：

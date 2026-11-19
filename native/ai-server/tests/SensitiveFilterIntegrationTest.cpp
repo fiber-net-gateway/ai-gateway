@@ -19,7 +19,7 @@ RawHttpResponse post_chat(FixtureHarness &fixture, std::string_view body, std::s
 
 TEST(SensitiveFilterIntegrationTest, DryRunHitForwardsAndRecordsLabelsWithoutCoordinates) {
     FixtureHarness fixture({MockReply{.body = std::string(kProviderBody)}}, false, false,
-                           fiber::ai_server::kDefaultLlmAuditMaxRecordBytes, false, {}, false, true,
+                           fiber::ai_server::kDefaultLlmAuditMaxRecordBytes, true, {}, false, true,
                            SensitiveFixtureOptions{
                                    .mode = SensitiveFilterMode::DryRun,
                                    .replies = {DetectorReply{.body = std::string(kHitVerdict)}},
@@ -57,6 +57,11 @@ TEST(SensitiveFilterIntegrationTest, DryRunHitForwardsAndRecordsLabelsWithoutCoo
     EXPECT_EQ(audit.find("offset"), std::string::npos);
     EXPECT_EQ(audit.find("replace"), std::string::npos);
     EXPECT_EQ(audit.find("score"), std::string::npos);
+
+    // CAT: a successful detection still records which instance served it, and
+    // never carries a failure event.
+    EXPECT_TRUE(fixture.wait_for_cat_frame("endpoint=127.0.0.1:"));
+    EXPECT_FALSE(fixture.cat_frame_contains("LLM.SensitiveError"));
 
     auto metrics = fixture.settlement_metrics();
     ASSERT_TRUE(metrics);
@@ -206,7 +211,7 @@ TEST(SensitiveFilterIntegrationTest, BlockModeForwardsCleanVerdicts) {
 
 TEST(SensitiveFilterIntegrationTest, DetectorTimeoutFailsOpen) {
     FixtureHarness fixture({MockReply{.body = std::string(kProviderBody)}}, false, false,
-                           fiber::ai_server::kDefaultLlmAuditMaxRecordBytes, false, {}, false, true,
+                           fiber::ai_server::kDefaultLlmAuditMaxRecordBytes, true, {}, false, true,
                            SensitiveFixtureOptions{
                                    .mode = SensitiveFilterMode::Block,
                                    .replies = {DetectorReply{.body = std::string(kHitVerdict), .delay = 900ms}},
@@ -229,6 +234,12 @@ TEST(SensitiveFilterIntegrationTest, DetectorTimeoutFailsOpen) {
     EXPECT_NE(audit.find(R"("mode":"block","outcome":"error","hits":0,"rule_version":null,"labels":null)"),
               std::string::npos);
 
+    // CAT: one LLM.SensitiveError event inside the sensitive transaction names
+    // the failed stage (read_header timeout) and the detector instance used.
+    EXPECT_TRUE(fixture.wait_for_cat_frame(cat_nt1_type_and_name("LLM.SensitiveError", "read_header")));
+    EXPECT_TRUE(fixture.cat_frame_contains("io_error=timed_out"));
+    EXPECT_TRUE(fixture.cat_frame_contains("endpoint=127.0.0.1:"));
+
     auto metrics = fixture.settlement_metrics();
     ASSERT_TRUE(metrics);
     EXPECT_NE(metrics->find("ai_server_sensitive_filter_total{protocol=\"openai\",mode=\"block\","
@@ -242,7 +253,7 @@ TEST(SensitiveFilterIntegrationTest, DetectorTimeoutFailsOpen) {
 TEST(SensitiveFilterIntegrationTest, DetectorBadVerdictAndHttpErrorFailOpen) {
     FixtureHarness fixture(
             {MockReply{.body = std::string(kProviderBody)}, MockReply{.body = std::string(kProviderBody)}}, false,
-            false, fiber::ai_server::kDefaultLlmAuditMaxRecordBytes, false, {}, false, true,
+            false, fiber::ai_server::kDefaultLlmAuditMaxRecordBytes, true, {}, false, true,
             SensitiveFixtureOptions{
                     .mode = SensitiveFilterMode::DryRun,
                     .replies = {DetectorReply{.status = 200, .body = "not json"},
@@ -270,11 +281,17 @@ TEST(SensitiveFilterIntegrationTest, DetectorBadVerdictAndHttpErrorFailOpen) {
     EXPECT_NE(metrics->find("ai_server_sensitive_filter_model_total{model=\"logical\",mode=\"dry_run\","
                             "outcome=\"error\"} 2"),
               std::string::npos);
+
+    // CAT: the malformed 200 body fails at parse, the 500 at status, each with
+    // its own LLM.SensitiveError event naming the stage.
+    EXPECT_TRUE(fixture.wait_for_cat_frame(cat_nt1_type_and_name("LLM.SensitiveError", "parse")));
+    EXPECT_TRUE(fixture.wait_for_cat_frame(cat_nt1_type_and_name("LLM.SensitiveError", "status")));
+    EXPECT_TRUE(fixture.cat_frame_contains("status=500"));
 }
 
 TEST(SensitiveFilterIntegrationTest, MissingEndpointsForwardWithoutCalling) {
     FixtureHarness fixture({MockReply{.body = std::string(kProviderBody)}}, false, false,
-                           fiber::ai_server::kDefaultLlmAuditMaxRecordBytes, false, {}, false, true,
+                           fiber::ai_server::kDefaultLlmAuditMaxRecordBytes, true, {}, false, true,
                            SensitiveFixtureOptions{
                                    .mode = SensitiveFilterMode::Block,
                                    .register_endpoints = false,
@@ -298,6 +315,11 @@ TEST(SensitiveFilterIntegrationTest, MissingEndpointsForwardWithoutCalling) {
     EXPECT_NE(metrics->find("ai_server_sensitive_filter_model_total{model=\"logical\",mode=\"block\","
                             "outcome=\"no_endpoint\"} 1"),
               std::string::npos);
+
+    // CAT: the failure event names the no_endpoint stage and carries no
+    // instance endpoint (none was ever selected).
+    EXPECT_TRUE(fixture.wait_for_cat_frame(cat_nt1_type_and_name("LLM.SensitiveError", "no_endpoint")));
+    EXPECT_FALSE(fixture.cat_frame_contains("endpoint="));
     EXPECT_NE(metrics->find("ai_server_sensitive_filter_endpoints 0"), std::string::npos);
 }
 

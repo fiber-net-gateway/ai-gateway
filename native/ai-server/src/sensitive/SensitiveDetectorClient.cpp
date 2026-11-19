@@ -461,6 +461,7 @@ async::Task<SensitiveDetectResult> SensitiveDetectorClient::detect(const Sensiti
     SensitiveDetectResult result;
     if (texts.segment_count == 0 || texts.segments == nullptr) {
         result.outcome = SensitiveDetectOutcome::NoEndpoint;
+        result.failure_stage = SensitiveDetectFailureStage::NoEndpoint;
         co_return result;
     }
 
@@ -474,6 +475,7 @@ async::Task<SensitiveDetectResult> SensitiveDetectorClient::detect(const Sensiti
     }
     if (!table) {
         result.outcome = SensitiveDetectOutcome::NoEndpoint;
+        result.failure_stage = SensitiveDetectFailureStage::NoEndpoint;
         co_return result;
     }
     refresh_worker_table(worker, generation, table);
@@ -483,6 +485,7 @@ async::Task<SensitiveDetectResult> SensitiveDetectorClient::detect(const Sensiti
     auto selection = worker.selector.select({}, event::EventLoop::current().now());
     if (!selection) {
         result.outcome = SensitiveDetectOutcome::NoEndpoint;
+        result.failure_stage = SensitiveDetectFailureStage::NoEndpoint;
         co_return result;
     }
 
@@ -504,6 +507,10 @@ async::Task<SensitiveDetectResult> SensitiveDetectorClient::detect(const Sensiti
             std::to_chars(port_text.data(), port_text.data() + port_text.size(), selection->instance().port);
     host_header.append(port_text.data(), converted.ptr - port_text.data());
 
+    // Selected instance for CAT correlation ("ip:port", bracketed for IPv6);
+    // carried on every outcome from here on, success included.
+    result.set_endpoint(host_header);
+
     std::size_t body_size = 96;
     body_size += encoded_string_size(meta.request_id.substr(0, 64));
     body_size += encoded_string_size(meta.user.substr(0, 128));
@@ -514,12 +521,14 @@ async::Task<SensitiveDetectResult> SensitiveDetectorClient::detect(const Sensiti
     if (body_size > kMaxRequestBodyBytes) {
         selection->report(false, event::EventLoop::current().now());
         result.outcome = SensitiveDetectOutcome::Oversize;
+        result.failure_stage = SensitiveDetectFailureStage::Oversize;
         co_return result;
     }
     mem::IoBuf body_buffer = mem::IoBuf::allocate(body_size);
     if (!body_buffer) {
         selection->report(false, event::EventLoop::current().now());
         result.outcome = SensitiveDetectOutcome::Error;
+        result.failure_stage = SensitiveDetectFailureStage::Alloc;
         co_return result;
     }
     char *cursor = reinterpret_cast<char *>(body_buffer.writable_data());
@@ -568,6 +577,7 @@ async::Task<SensitiveDetectResult> SensitiveDetectorClient::detect(const Sensiti
     if (!request_body.append(std::move(body_buffer))) {
         selection->report(false, event::EventLoop::current().now());
         result.outcome = SensitiveDetectOutcome::Error;
+        result.failure_stage = SensitiveDetectFailureStage::Alloc;
         co_return result;
     }
 
@@ -577,12 +587,14 @@ async::Task<SensitiveDetectResult> SensitiveDetectorClient::detect(const Sensiti
     if (!key) {
         selection->report(false, event::EventLoop::current().now());
         result.outcome = SensitiveDetectOutcome::Error;
+        result.failure_stage = SensitiveDetectFailureStage::Alloc;
         co_return result;
     }
     auto lease = co_await pool_->acquire(*key);
     if (!lease.valid()) {
         selection->report(false, event::EventLoop::current().now());
         result.outcome = SensitiveDetectOutcome::Error;
+        result.failure_stage = SensitiveDetectFailureStage::Pool;
         co_return result;
     }
     http::Http1ClientConnection *connection = nullptr;
@@ -594,6 +606,7 @@ async::Task<SensitiveDetectResult> SensitiveDetectorClient::detect(const Sensiti
             lease.reset();
             selection->report(false, event::EventLoop::current().now());
             result.outcome = SensitiveDetectOutcome::Error;
+            result.failure_stage = SensitiveDetectFailureStage::Pool;
             co_return result;
         }
         const net::SocketAddress peer(selection->instance().address, selection->instance().port);
@@ -602,6 +615,8 @@ async::Task<SensitiveDetectResult> SensitiveDetectorClient::detect(const Sensiti
             lease.reset();
             selection->report(false, event::EventLoop::current().now());
             result.outcome = SensitiveDetectOutcome::Error;
+            result.failure_stage = SensitiveDetectFailureStage::Connect;
+            result.io_error = connected.error();
             co_return result;
         }
         connection = *placed;
@@ -614,6 +629,7 @@ async::Task<SensitiveDetectResult> SensitiveDetectorClient::detect(const Sensiti
         lease.reset();
         selection->report(false, event::EventLoop::current().now());
         result.outcome = SensitiveDetectOutcome::Error;
+        result.failure_stage = SensitiveDetectFailureStage::Alloc;
         co_return result;
     }
     std::string authorization;
@@ -625,6 +641,7 @@ async::Task<SensitiveDetectResult> SensitiveDetectorClient::detect(const Sensiti
             lease.reset();
             selection->report(false, event::EventLoop::current().now());
             result.outcome = SensitiveDetectOutcome::Error;
+            result.failure_stage = SensitiveDetectFailureStage::Alloc;
             co_return result;
         }
     }
@@ -640,6 +657,8 @@ async::Task<SensitiveDetectResult> SensitiveDetectorClient::detect(const Sensiti
         lease.reset();
         selection->report(false, event::EventLoop::current().now());
         result.outcome = SensitiveDetectOutcome::Error;
+        result.failure_stage = SensitiveDetectFailureStage::SendHeader;
+        result.io_error = sent_header.error();
         co_return result;
     }
     auto sent_body = co_await exchange.write_all(std::move(request_body), remaining_budget(deadline));
@@ -648,6 +667,10 @@ async::Task<SensitiveDetectResult> SensitiveDetectorClient::detect(const Sensiti
         lease.reset();
         selection->report(false, event::EventLoop::current().now());
         result.outcome = SensitiveDetectOutcome::Error;
+        result.failure_stage = SensitiveDetectFailureStage::WriteBody;
+        if (!sent_body) {
+            result.io_error = sent_body.error();
+        }
         co_return result;
     }
 
@@ -659,6 +682,8 @@ async::Task<SensitiveDetectResult> SensitiveDetectorClient::detect(const Sensiti
             lease.reset();
             selection->report(false, event::EventLoop::current().now());
             result.outcome = SensitiveDetectOutcome::Error;
+            result.failure_stage = SensitiveDetectFailureStage::ReadHeader;
+            result.io_error = received.error();
             co_return result;
         }
         if (!(*received)->is_informational()) {
@@ -676,6 +701,8 @@ async::Task<SensitiveDetectResult> SensitiveDetectorClient::detect(const Sensiti
         selection->report(!failure, event::EventLoop::current().now());
         result.outcome =
                 response_head->status_code == 413 ? SensitiveDetectOutcome::Oversize : SensitiveDetectOutcome::Error;
+        result.failure_stage = SensitiveDetectFailureStage::Status;
+        result.status = response_head->status_code;
         co_return result;
     }
     auto response_body = co_await exchange.read_body(options_.max_response_bytes, remaining_budget(deadline));
@@ -690,6 +717,10 @@ async::Task<SensitiveDetectResult> SensitiveDetectorClient::detect(const Sensiti
         lease.reset();
         selection->report(false, event::EventLoop::current().now());
         result.outcome = SensitiveDetectOutcome::Error;
+        result.failure_stage = SensitiveDetectFailureStage::ReadBody;
+        if (transport_failed) {
+            result.io_error = response_body.error();
+        }
         co_return result;
     }
 
@@ -702,6 +733,7 @@ async::Task<SensitiveDetectResult> SensitiveDetectorClient::detect(const Sensiti
         lease.reset();
         selection->report(false, event::EventLoop::current().now());
         result.outcome = SensitiveDetectOutcome::Error;
+        result.failure_stage = SensitiveDetectFailureStage::Alloc;
         co_return result;
     }
     {
@@ -720,6 +752,7 @@ async::Task<SensitiveDetectResult> SensitiveDetectorClient::detect(const Sensiti
         lease.reset();
         selection->report(false, event::EventLoop::current().now());
         result.outcome = SensitiveDetectOutcome::Error;
+        result.failure_stage = SensitiveDetectFailureStage::Alloc;
         co_return result;
     }
     VerdictState state{
@@ -740,6 +773,7 @@ async::Task<SensitiveDetectResult> SensitiveDetectorClient::detect(const Sensiti
         result.label_bytes = 0;
         result.rule_version_bytes = 0;
         result.outcome = SensitiveDetectOutcome::Error;
+        result.failure_stage = SensitiveDetectFailureStage::Parse;
         co_return result;
     }
     selection->report(true, event::EventLoop::current().now());
