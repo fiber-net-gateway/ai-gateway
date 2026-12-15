@@ -260,6 +260,13 @@ export function validateModelMutation(input: ModelMutationInput, creating: boole
     validateInt64(input.rateLimit.windowDurationMillis, '/rateLimit/windowDurationMillis', true)
     validateInt64(input.rateLimit.maxTokensPerWindow, '/rateLimit/maxTokensPerWindow', false)
   }
+  if (input.concurrencyLimit) {
+    validateInt64(
+      input.concurrencyLimit.maxConcurrencyPerUser,
+      '/concurrencyLimit/maxConcurrencyPerUser',
+      true,
+    )
+  }
 }
 
 export function protocolCoverage(

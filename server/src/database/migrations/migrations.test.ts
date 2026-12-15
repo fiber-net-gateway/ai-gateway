@@ -12,6 +12,7 @@ import { llmCallAuditUsageComponentsMigration } from './008-llm-call-audit-usage
 
 import { openaiResponsesProtocolMigration } from './009-openai-responses-protocol.js'
 import { openaiEmbeddingProtocolMigration } from './010-openai-embedding-protocol.js'
+import { modelConcurrencyLimitMigration } from './011-model-concurrency-limit.js'
 
 const migrations = [
   userModuleMigration,
@@ -24,6 +25,7 @@ const migrations = [
   llmCallAuditUsageComponentsMigration,
   openaiResponsesProtocolMigration,
   openaiEmbeddingProtocolMigration,
+  modelConcurrencyLimitMigration,
 ]
 
 test('every migration starts with the idempotent migration-table bootstrap', () => {
@@ -75,4 +77,13 @@ test('Embedding migration retains all prior protocols and defaults historical co
   )
   assert.match(openaiEmbeddingProtocolMigration.statements[2], /ADD COLUMN embedding_coverage/)
   assert.match(openaiEmbeddingProtocolMigration.statements[2], /NOT NULL DEFAULT 'UNSUPPORTED'/)
+})
+
+test('Concurrency limit migration defaults historical model specs to disabled with positive bound check', () => {
+  const statement = modelConcurrencyLimitMigration.statements[1]
+
+  assert.match(statement, /ADD COLUMN concurrency_limit_enabled BOOLEAN NOT NULL DEFAULT FALSE/)
+  assert.match(statement, /ADD COLUMN concurrency_limit_max_per_user BIGINT UNSIGNED NULL/)
+  assert.match(statement, /chk_model_spec_concurrency_limit/)
+  assert.match(statement, /concurrency_limit_max_per_user > 0/)
 })

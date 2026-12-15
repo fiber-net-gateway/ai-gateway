@@ -144,6 +144,14 @@ function renderModel(
       'max-tokens-per-window': int64JsonLiteral(model.rateLimit.maxTokensPerWindow, false),
     }
   }
+  if (model.concurrencyLimit) {
+    result['concurrency-limit'] = {
+      'max-concurrency-per-user': int64JsonLiteral(
+        model.concurrencyLimit.maxConcurrencyPerUser,
+        true,
+      ),
+    }
+  }
   return result
 }
 

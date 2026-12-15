@@ -1529,6 +1529,7 @@ export class ModelMarketplaceService {
       fallbackEnabled: model.fallbackEnabled,
       retryableStatuses: [...model.retryableStatuses],
       rateLimit: copy(model.rateLimit),
+      concurrencyLimit: copy(model.concurrencyLimit),
       allowUserGroups: copy(model.allowUserGroups),
       providers: model.providerBindings.flatMap((binding) => {
         const provider = providerById.get(binding.providerId)
@@ -1594,6 +1595,7 @@ export class ModelMarketplaceService {
         (left, right) => left - right,
       ),
       rateLimit: copy(input.input.rateLimit),
+      concurrencyLimit: copy(input.input.concurrencyLimit ?? null),
       allowUserGroups,
       providerBindings: copy(input.input.providers),
       createdBy: input.previous?.createdBy ?? input.actorId,
@@ -1619,6 +1621,7 @@ export class ModelMarketplaceService {
         retryableStatuses: [...model.retryableStatuses],
       },
       rateLimit: copy(model.rateLimit),
+      concurrencyLimit: copy(model.concurrencyLimit),
     }
   }
 

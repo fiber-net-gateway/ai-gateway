@@ -155,6 +155,19 @@ export const modelMutationSchema = {
         },
       ],
     },
+    concurrencyLimit: {
+      anyOf: [
+        { type: 'null' },
+        {
+          type: 'object',
+          additionalProperties: false,
+          required: ['maxConcurrencyPerUser'],
+          properties: {
+            maxConcurrencyPerUser: { type: 'string', pattern: '^(0|[1-9][0-9]*)$' },
+          },
+        },
+      ],
+    },
   },
 } as const
 

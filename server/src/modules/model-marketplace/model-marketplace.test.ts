@@ -759,6 +759,9 @@ test('renderer uses fixed Data IDs, deterministic ordering and exact int64 JSON 
           windowDurationMillis: '9223372036854775807',
           maxTokensPerWindow: '9007199254740993',
         },
+        concurrencyLimit: {
+          maxConcurrencyPerUser: '12',
+        },
         allowUserGroups: [],
         providerBindings: [
           {
@@ -855,9 +858,24 @@ test('renderer uses fixed Data IDs, deterministic ordering and exact int64 JSON 
   assert.equal(models.dataId, 'ploto.ai-llm.models')
   assert.match(models.content, /"window-duration-millis":9223372036854775807/u)
   assert.match(models.content, /"max-tokens-per-window":9007199254740993/u)
+  assert.match(models.content, /"concurrency-limit":\{"max-concurrency-per-user":12\}/u)
   assert.deepEqual(
     JSON.parse(models.content).data[0]['load-balance']['retryable-status'],
     [429, 504],
+  )
+
+  const noConcurrencyVersion = structuredClone(version)
+  noConcurrencyVersion.models[0].concurrencyLimit = null
+  assert.equal(
+    'concurrency-limit' in JSON.parse(renderModelsResource(noConcurrencyVersion).content).data[0],
+    false,
+  )
+
+  const invalidConcurrencyVersion = structuredClone(version)
+  invalidConcurrencyVersion.models[0].concurrencyLimit = { maxConcurrencyPerUser: '0' }
+  assert.throws(
+    () => renderModelsResource(invalidConcurrencyVersion),
+    /outside the ai-server int64 contract/u,
   )
 
   const invalidRateLimitVersion = structuredClone(version)
@@ -910,4 +928,159 @@ test('demo Responses upgrade is idempotent and preserves custom Provider setting
     ),
     'CUSTOM',
   )
+})
+
+test('model marketplace validates, persists, and renders per-user concurrency limits', async (context) => {
+  const publisher = new FakeMarketplacePublisher()
+  const app = buildApp({ marketplacePublisher: publisher })
+  context.after(() => app.close())
+
+  const login = await app.inject({
+    method: 'POST',
+    url: '/api/auth/development-login',
+    payload: { username: 'admin' },
+  })
+  assert.equal(login.statusCode, 200)
+  const cookie = cookieHeader(login.headers['set-cookie'])
+  const csrf = cookieValue(cookie, 'fg_csrf')
+
+  const envs = await app.inject({
+    method: 'GET',
+    url: '/api/me/environments',
+    headers: { cookie },
+  })
+  const environmentId = envs.json().items[0].environment.id as string
+
+  const empty = await app.inject({
+    method: 'GET',
+    url: `/api/environments/${environmentId}/models?view=admin`,
+    headers: { cookie },
+  })
+  assert.equal(empty.statusCode, 200)
+  const draftId = empty.json().draft.id as string
+
+  const createdProvider = await app.inject({
+    method: 'POST',
+    url: `/api/environments/${environmentId}/drafts/${draftId}/providers`,
+    headers: {
+      cookie,
+      'x-csrf-token': csrf,
+      'idempotency-key': 'concurrency-provider-0001',
+      'if-match': '"1"',
+    },
+    payload: providerMutation('CONCURRENCY_TEST_SECRET_001'),
+  })
+  assert.equal(createdProvider.statusCode, 201, createdProvider.body)
+  const providerId = createdProvider.json().id as string
+
+  // Reject zero concurrency limit.
+  const invalidModel = await app.inject({
+    method: 'POST',
+    url: `/api/environments/${environmentId}/drafts/${draftId}/models`,
+    headers: {
+      cookie,
+      'x-csrf-token': csrf,
+      'idempotency-key': 'concurrency-model-invalid-0001',
+      'if-match': '"2"',
+    },
+    payload: {
+      ...mutation(providerId),
+      concurrencyLimit: { maxConcurrencyPerUser: '0' },
+    },
+  })
+  assert.equal(invalidModel.statusCode, 422)
+  assert.equal(invalidModel.json().details.field, '/concurrencyLimit/maxConcurrencyPerUser')
+
+  // Create model with positive concurrency limit.
+  const createdModel = await app.inject({
+    method: 'POST',
+    url: `/api/environments/${environmentId}/drafts/${draftId}/models`,
+    headers: {
+      cookie,
+      'x-csrf-token': csrf,
+      'idempotency-key': 'concurrency-model-create-0001',
+      'if-match': '"2"',
+    },
+    payload: {
+      ...mutation(providerId),
+      concurrencyLimit: { maxConcurrencyPerUser: '6' },
+    },
+  })
+  assert.equal(createdModel.statusCode, 201, createdModel.body)
+  const modelId = createdModel.json().id as string
+  assert.deepEqual(createdModel.json().concurrencyLimit, { maxConcurrencyPerUser: '6' })
+
+  // Update model to disable concurrency limit, then re-enable with new value.
+  const etag1 = createdModel.headers.etag as string
+  const disabled = await app.inject({
+    method: 'PATCH',
+    url: `/api/environments/${environmentId}/drafts/${draftId}/models/${modelId}`,
+    headers: {
+      cookie,
+      'x-csrf-token': csrf,
+      'idempotency-key': 'concurrency-model-disable-0001',
+      'if-match': etag1,
+    },
+    payload: {
+      ...mutation(providerId),
+      concurrencyLimit: null,
+    },
+  })
+  assert.equal(disabled.statusCode, 200, disabled.body)
+  assert.equal(disabled.json().concurrencyLimit, null)
+
+  const etag2 = disabled.headers.etag as string
+  const updated = await app.inject({
+    method: 'PATCH',
+    url: `/api/environments/${environmentId}/drafts/${draftId}/models/${modelId}`,
+    headers: {
+      cookie,
+      'x-csrf-token': csrf,
+      'idempotency-key': 'concurrency-model-update-0001',
+      'if-match': etag2,
+    },
+    payload: {
+      ...mutation(providerId),
+      concurrencyLimit: { maxConcurrencyPerUser: '15' },
+    },
+  })
+  assert.equal(updated.statusCode, 200, updated.body)
+  assert.deepEqual(updated.json().concurrencyLimit, { maxConcurrencyPerUser: '15' })
+
+  // Submit and execute release, then verify rendered ploto.ai-llm.models payload matches ai-server contract.
+  const submitted = await app.inject({
+    method: 'POST',
+    url: `/api/environments/${environmentId}/drafts/${draftId}/submit`,
+    headers: { cookie, 'x-csrf-token': csrf, 'if-match': updated.headers.etag as string },
+  })
+  assert.equal(submitted.statusCode, 202, submitted.body)
+  const releaseId = submitted.json().release.id as string
+
+  const executed = await app.inject({
+    method: 'POST',
+    url: `/api/environments/${environmentId}/releases/${releaseId}/execute`,
+    headers: { cookie, 'x-csrf-token': csrf },
+  })
+  assert.equal(executed.statusCode, 202, executed.body)
+
+  for (let attempt = 0; attempt < 20; attempt += 1) {
+    const status = await app.inject({
+      method: 'GET',
+      url: `/api/environments/${environmentId}/releases/${releaseId}`,
+      headers: { cookie },
+    })
+    if (status.json().state !== 'PUBLISHING') break
+    await new Promise((resolve) => setTimeout(resolve, 0))
+  }
+
+  const renderedModels = await publisher.read({
+    environmentId,
+    group: 'LLM-SERVER',
+    dataId: 'ploto.ai-llm.models',
+  })
+  assert.ok(renderedModels.content)
+  const parsedModels = JSON.parse(renderedModels.content)
+  assert.deepEqual(parsedModels.data[0]['concurrency-limit'], {
+    'max-concurrency-per-user': 15,
+  })
 })

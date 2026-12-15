@@ -62,6 +62,9 @@ export interface MarketplaceModelRecord {
     windowDurationMillis: string
     maxTokensPerWindow: string
   }
+  concurrencyLimit: null | {
+    maxConcurrencyPerUser: string
+  }
   allowUserGroups: Array<{ id: string; name: string }>
   providerBindings: MarketplaceModelProviderBindingRecord[]
   createdBy: string
@@ -256,6 +259,9 @@ export interface ModelMutationInput {
     windowDurationMillis: string
     maxTokensPerWindow: string
   }
+  concurrencyLimit?: null | {
+    maxConcurrencyPerUser: string
+  }
 }
 
 export interface ValidationIssue {
@@ -348,6 +354,7 @@ export interface AdminModelDetailView extends AdminModelView {
   fallbackEnabled: boolean
   retryableStatuses: number[]
   rateLimit: MarketplaceModelRecord['rateLimit']
+  concurrencyLimit: MarketplaceModelRecord['concurrencyLimit']
   allowUserGroups: MarketplaceModelRecord['allowUserGroups']
   providers: ModelProviderAdminView[]
   draft: {

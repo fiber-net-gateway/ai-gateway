@@ -90,6 +90,8 @@ interface ModelSpecRow extends RowDataPacket {
   rate_limit_enabled: number
   rate_limit_window_millis: string | null
   rate_limit_max_tokens: string | null
+  concurrency_limit_enabled: number
+  concurrency_limit_max_per_user: string | null
   updated_by: string
   updated_at: Date
 }
@@ -724,7 +726,8 @@ export class MySqlMarketplaceStore implements MarketplaceStore {
       this.pool.query<ModelSpecRow[]>(
         `SELECT BIN_TO_UUID(model_id) AS model_id, display_name, description, prefix_max_bytes,
                   max_primary_attempts, fallback_enabled, retryable_statuses, rate_limit_enabled,
-                  rate_limit_window_millis, rate_limit_max_tokens,
+                  rate_limit_window_millis, rate_limit_max_tokens, concurrency_limit_enabled,
+                  concurrency_limit_max_per_user,
                   BIN_TO_UUID(updated_by) AS updated_by, updated_at
            FROM marketplace_model_specs
            WHERE version_id = UUID_TO_BIN(?)`,
@@ -1020,6 +1023,11 @@ function assembleVersion(
             maxTokensPerWindow: spec.rate_limit_max_tokens!,
           }
         : null,
+      concurrencyLimit: spec.concurrency_limit_enabled
+        ? {
+            maxConcurrencyPerUser: spec.concurrency_limit_max_per_user!,
+          }
+        : null,
       allowUserGroups: groupsByModel.get(identity.id) ?? [],
       providerBindings,
       createdBy: identity.created_by,
@@ -1137,8 +1145,9 @@ async function persistSnapshot(
       `INSERT INTO marketplace_model_specs
         (version_id, model_id, display_name, description, prefix_max_bytes,
          max_primary_attempts, fallback_enabled, retryable_statuses, rate_limit_enabled,
-         rate_limit_window_millis, rate_limit_max_tokens, updated_by, updated_at)
-       VALUES (UUID_TO_BIN(?), UUID_TO_BIN(?), ?, ?, ?, ?, ?, ?, ?, ?, ?, UUID_TO_BIN(?), ?)`,
+         rate_limit_window_millis, rate_limit_max_tokens, concurrency_limit_enabled,
+         concurrency_limit_max_per_user, updated_by, updated_at)
+       VALUES (UUID_TO_BIN(?), UUID_TO_BIN(?), ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, UUID_TO_BIN(?), ?)`,
       [
         input.versionId,
         model.id,
@@ -1151,6 +1160,8 @@ async function persistSnapshot(
         model.rateLimit !== null,
         model.rateLimit?.windowDurationMillis ?? null,
         model.rateLimit?.maxTokensPerWindow ?? null,
+        model.concurrencyLimit !== null,
+        model.concurrencyLimit?.maxConcurrencyPerUser ?? null,
         model.updatedBy,
         date(model.updatedAt),
       ],
