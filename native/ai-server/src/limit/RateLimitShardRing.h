@@ -46,6 +46,7 @@ struct RateLimitRingSnapshot {
     std::uint64_t version = 0;
     std::vector<RateLimitNode> nodes;
     std::vector<Entry> entries;
+    std::optional<std::size_t> local_node_index;
 };
 
 class RateLimitShardRing final : public common::NonCopyable, public common::NonMovable {
@@ -58,6 +59,9 @@ public:
                                                                  std::vector<RateLimitNode> nodes);
 
     [[nodiscard]] std::shared_ptr<const RateLimitRingSnapshot> snapshot() const noexcept;
+    [[nodiscard]] std::optional<std::string> local_node_id() const;
+    [[nodiscard]] std::optional<RateLimitNode> locate_hash(std::uint64_t hash) const;
+    [[nodiscard]] std::optional<RateLimitNode> locate_key(std::string_view key) const;
     [[nodiscard]] std::optional<RateLimitNode> locate(std::string_view user_id, std::string_view model_name) const;
 
 private:

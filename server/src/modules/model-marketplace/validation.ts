@@ -153,6 +153,57 @@ export function validateProviderMutation(provider: ProviderMutationInput): void 
       }
     }
   }
+  const vipKeys = provider.vipKeys ?? []
+  if (authentication.mode === 'NO_CREDENTIALS' && vipKeys.length > 0) {
+    fail(
+      'PROVIDER_VIP_KEY_REQUIRES_TOKEN_POOL',
+      '无凭据模式不能配置 VIP 独享 Key',
+      `${field}/vipKeys`,
+    )
+  }
+  const activeTokenNames = new Set(activeTokens.map((token) => token.name))
+  const seenVipUsers = new Set<string>()
+  const assignedVipTokens = new Set<string>()
+  for (const [vipIndex, entry] of vipKeys.entries()) {
+    const vipField = `${field}/vipKeys/${vipIndex}`
+    if (!entry.userId) {
+      fail('PROVIDER_VIP_USER_REQUIRED', 'VIP 独享 Key 必须选择用户', `${vipField}/userId`)
+    }
+    if (seenVipUsers.has(entry.userId)) {
+      fail('PROVIDER_VIP_USER_DUPLICATE', '同一 Provider 内 VIP 用户不能重复', `${vipField}/userId`)
+    }
+    seenVipUsers.add(entry.userId)
+    if (!entry.tokenNames.length) {
+      fail(
+        'PROVIDER_VIP_TOKEN_REQUIRED',
+        '每个 VIP 用户至少需要分配一个上游 Token',
+        `${vipField}/tokenNames`,
+      )
+    }
+    const seenUserTokens = new Set<string>()
+    for (const [tokenIndex, tokenName] of entry.tokenNames.entries()) {
+      const vipTokenField = `${vipField}/tokenNames/${tokenIndex}`
+      if (!activeTokenNames.has(tokenName)) {
+        fail(
+          'PROVIDER_VIP_TOKEN_NOT_FOUND',
+          'VIP 独享 Key 引用的 Token 不存在或已被删除',
+          vipTokenField,
+        )
+      }
+      if (seenUserTokens.has(tokenName)) {
+        fail('PROVIDER_VIP_TOKEN_DUPLICATE', '同一 VIP 用户不能重复分配相同 Token', vipTokenField)
+      }
+      if (assignedVipTokens.has(tokenName)) {
+        fail(
+          'PROVIDER_VIP_TOKEN_CONFLICT',
+          '同一个上游 Token 只能分配给一位 VIP 用户',
+          vipTokenField,
+        )
+      }
+      seenUserTokens.add(tokenName)
+      assignedVipTokens.add(tokenName)
+    }
+  }
 }
 
 function validateInt64(value: string, field: string, positive: boolean): void {
@@ -259,6 +310,13 @@ export function validateModelMutation(input: ModelMutationInput, creating: boole
   if (input.rateLimit) {
     validateInt64(input.rateLimit.windowDurationMillis, '/rateLimit/windowDurationMillis', true)
     validateInt64(input.rateLimit.maxTokensPerWindow, '/rateLimit/maxTokensPerWindow', false)
+  }
+  if (input.concurrencyLimit) {
+    validateInt64(
+      input.concurrencyLimit.maxConcurrencyPerUser,
+      '/concurrencyLimit/maxConcurrencyPerUser',
+      true,
+    )
   }
 }
 

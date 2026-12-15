@@ -90,6 +90,8 @@ interface ModelSpecRow extends RowDataPacket {
   rate_limit_enabled: number
   rate_limit_window_millis: string | null
   rate_limit_max_tokens: string | null
+  concurrency_limit_enabled: number
+  concurrency_limit_max_per_user: string | null
   updated_by: string
   updated_at: Date
 }
@@ -139,6 +141,13 @@ interface TokenSpecRow extends RowDataPacket {
   secret_id: string
   fingerprint_suffix: string
   updated_at: Date
+}
+
+interface ProviderVipKeyRow extends RowDataPacket {
+  provider_id: string
+  token_id: string
+  user_id: string
+  username: string
 }
 
 interface TagRow extends RowDataPacket {
@@ -711,6 +720,7 @@ export class MySqlMarketplaceStore implements MarketplaceStore {
       protocols,
       tokens,
       tokenSpecs,
+      vipKeys,
       groups,
       tags,
     ] = await Promise.all([
@@ -724,7 +734,8 @@ export class MySqlMarketplaceStore implements MarketplaceStore {
       this.pool.query<ModelSpecRow[]>(
         `SELECT BIN_TO_UUID(model_id) AS model_id, display_name, description, prefix_max_bytes,
                   max_primary_attempts, fallback_enabled, retryable_statuses, rate_limit_enabled,
-                  rate_limit_window_millis, rate_limit_max_tokens,
+                  rate_limit_window_millis, rate_limit_max_tokens, concurrency_limit_enabled,
+                  concurrency_limit_max_per_user,
                   BIN_TO_UUID(updated_by) AS updated_by, updated_at
            FROM marketplace_model_specs
            WHERE version_id = UUID_TO_BIN(?)`,
@@ -773,6 +784,13 @@ export class MySqlMarketplaceStore implements MarketplaceStore {
            WHERE version_id = UUID_TO_BIN(?)`,
         [row.id],
       ),
+      this.pool.query<ProviderVipKeyRow[]>(
+        `SELECT BIN_TO_UUID(provider_id) AS provider_id, BIN_TO_UUID(token_id) AS token_id,
+                  BIN_TO_UUID(user_id) AS user_id, username
+           FROM marketplace_provider_vip_keys
+           WHERE version_id = UUID_TO_BIN(?)`,
+        [row.id],
+      ),
       this.pool.query<GroupRow[]>(
         `SELECT BIN_TO_UUID(model_id) AS model_id, BIN_TO_UUID(user_group_id) AS user_group_id,
                   user_group_name
@@ -797,6 +815,7 @@ export class MySqlMarketplaceStore implements MarketplaceStore {
       protocols[0],
       tokens[0],
       tokenSpecs[0],
+      vipKeys[0],
       groups[0],
       tags[0],
     )
@@ -917,6 +936,7 @@ function assembleVersion(
   protocols: ProtocolRow[],
   tokenIdentities: TokenIdentityRow[],
   tokenSpecs: TokenSpecRow[],
+  vipKeyRows: ProviderVipKeyRow[],
   groups: GroupRow[],
   tags: TagRow[],
 ): MarketplaceVersionRecord {
@@ -952,6 +972,30 @@ function assembleVersion(
     })
     tokensByProvider.set(tokenSpec.provider_id, list)
   }
+  const vipKeysByProvider = new Map<string, MarketplaceProviderRecord['vipKeys']>()
+  const vipUserMapByProvider = new Map<
+    string,
+    Map<string, { userId: string; username: string; tokenIds: string[] }>
+  >()
+  for (const vipRow of vipKeyRows) {
+    let byUser = vipUserMapByProvider.get(vipRow.provider_id)
+    if (!byUser) {
+      byUser = new Map()
+      vipUserMapByProvider.set(vipRow.provider_id, byUser)
+    }
+    let entry = byUser.get(vipRow.user_id)
+    if (!entry) {
+      entry = { userId: vipRow.user_id, username: vipRow.username, tokenIds: [] }
+      byUser.set(vipRow.user_id, entry)
+    }
+    entry.tokenIds.push(vipRow.token_id)
+  }
+  for (const [providerId, byUser] of vipUserMapByProvider) {
+    vipKeysByProvider.set(
+      providerId,
+      [...byUser.values()].sort((left, right) => left.username.localeCompare(right.username, 'en')),
+    )
+  }
   const bindingsByModel = new Map<string, BindingRow[]>()
   for (const binding of bindings) {
     const list = bindingsByModel.get(binding.model_id) ?? []
@@ -982,6 +1026,7 @@ function assembleVersion(
       baseUrl: spec.base_url,
       protocols: protocolsByProvider.get(identity.id) ?? [],
       tokens: tokensByProvider.get(identity.id) ?? [],
+      vipKeys: vipKeysByProvider.get(identity.id) ?? [],
       createdBy: identity.created_by,
       createdAt: identity.created_at.toISOString(),
       updatedBy: spec.updated_by,
@@ -1018,6 +1063,11 @@ function assembleVersion(
         ? {
             windowDurationMillis: spec.rate_limit_window_millis!,
             maxTokensPerWindow: spec.rate_limit_max_tokens!,
+          }
+        : null,
+      concurrencyLimit: spec.concurrency_limit_enabled
+        ? {
+            maxConcurrencyPerUser: spec.concurrency_limit_max_per_user!,
           }
         : null,
       allowUserGroups: groupsByModel.get(identity.id) ?? [],
@@ -1120,6 +1170,7 @@ async function persistSnapshot(
     )
   }
   for (const table of [
+    'marketplace_provider_vip_keys',
     'marketplace_provider_token_specs',
     'marketplace_provider_protocols',
     'marketplace_model_provider_bindings',
@@ -1137,8 +1188,9 @@ async function persistSnapshot(
       `INSERT INTO marketplace_model_specs
         (version_id, model_id, display_name, description, prefix_max_bytes,
          max_primary_attempts, fallback_enabled, retryable_statuses, rate_limit_enabled,
-         rate_limit_window_millis, rate_limit_max_tokens, updated_by, updated_at)
-       VALUES (UUID_TO_BIN(?), UUID_TO_BIN(?), ?, ?, ?, ?, ?, ?, ?, ?, ?, UUID_TO_BIN(?), ?)`,
+         rate_limit_window_millis, rate_limit_max_tokens, concurrency_limit_enabled,
+         concurrency_limit_max_per_user, updated_by, updated_at)
+       VALUES (UUID_TO_BIN(?), UUID_TO_BIN(?), ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, UUID_TO_BIN(?), ?)`,
       [
         input.versionId,
         model.id,
@@ -1151,6 +1203,8 @@ async function persistSnapshot(
         model.rateLimit !== null,
         model.rateLimit?.windowDurationMillis ?? null,
         model.rateLimit?.maxTokensPerWindow ?? null,
+        model.concurrencyLimit !== null,
+        model.concurrencyLimit?.maxConcurrencyPerUser ?? null,
         model.updatedBy,
         date(model.updatedAt),
       ],
@@ -1226,6 +1280,24 @@ async function persistSnapshot(
           date(token.updatedAt),
         ],
       )
+    }
+    for (const vipEntry of provider.vipKeys ?? []) {
+      for (const tokenId of vipEntry.tokenIds) {
+        await executor.query(
+          `INSERT INTO marketplace_provider_vip_keys
+            (version_id, provider_id, token_id, user_id, username, updated_by, updated_at)
+           VALUES (UUID_TO_BIN(?), UUID_TO_BIN(?), UUID_TO_BIN(?), UUID_TO_BIN(?), ?, UUID_TO_BIN(?), ?)`,
+          [
+            input.versionId,
+            provider.id,
+            tokenId,
+            vipEntry.userId,
+            vipEntry.username,
+            provider.updatedBy,
+            date(provider.updatedAt),
+          ],
+        )
+      }
     }
   }
 }

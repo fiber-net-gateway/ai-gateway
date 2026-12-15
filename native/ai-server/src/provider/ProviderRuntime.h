@@ -28,6 +28,7 @@ public:
     void mark_provider_unavailable(TimePoint now, std::chrono::milliseconds ttl) noexcept;
     void mark_token_unavailable(std::string_view token_name, TimePoint now, std::chrono::milliseconds ttl) noexcept;
     void retain_tokens(const std::vector<ProviderApiToken> &tokens);
+    void retain_tokens(const ProviderConfigSnapshot &config);
 
     [[nodiscard]] std::size_t consecutive_failures() const noexcept { return consecutive_failures_; }
     [[nodiscard]] TimePoint provider_unavailable_until() const noexcept { return unavailable_until_; }

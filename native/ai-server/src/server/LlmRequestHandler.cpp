@@ -731,6 +731,7 @@ struct ProviderAttemptAudit {
     std::int32_t provider_config_version = 0;
     int status = 0;
     bool fallback = false;
+    bool vip_token = false;
     bool retryable = false;
     bool retry_performed = false;
     bool response_started = false;
@@ -1162,6 +1163,7 @@ public:
                 record.status = observation.status;
                 record.latency_us = std::max<std::int64_t>(duration.count(), 0);
                 record.fallback = attempt.fallback;
+                record.vip_token = attempt.vip_token;
                 record.retryable = retryable;
                 record.retry_performed = observation.retry.retry_performed;
                 record.response_started = observation.response_started;
@@ -1201,6 +1203,8 @@ public:
             }
             data.append(" fallback=");
             data.append(attempt.fallback ? "true" : "false");
+            data.append(" vip_token=");
+            data.append(attempt.vip_token ? "true" : "false");
             (void) cat_provider_transaction.add_data(data);
             const std::string_view upstream_error_name = provider_upstream_error_event_name(observation);
             if (!upstream_error_name.empty()) {
@@ -1236,6 +1240,7 @@ private:
             }
             json.field("provider_config_version", attempt.provider_config_version);
             json.field("fallback", attempt.fallback);
+            json.field("vip_token", attempt.vip_token);
             json.field("status", attempt.status);
             json.field("latency_us", attempt.latency_us);
             if (attempt.failure_phase.empty()) {
@@ -2067,6 +2072,83 @@ private:
     AiServerCatRequest *cat_request_ = nullptr;
 };
 
+class ConcurrencyLimitSession {
+public:
+    ConcurrencyLimitSession() noexcept = default;
+    ConcurrencyLimitSession(ConcurrencyLimitCoordinator &coordinator, ConcurrencyPermit permit,
+                            AiServerCatRequest *cat_request) noexcept :
+        coordinator_(&coordinator), permit_(std::move(permit)), cat_request_(cat_request) {}
+    ~ConcurrencyLimitSession() { release(); }
+
+    ConcurrencyLimitSession(const ConcurrencyLimitSession &) = delete;
+    ConcurrencyLimitSession &operator=(const ConcurrencyLimitSession &) = delete;
+    ConcurrencyLimitSession(ConcurrencyLimitSession &&other) noexcept :
+        coordinator_(other.coordinator_), permit_(std::move(other.permit_)), cat_request_(other.cat_request_) {
+        other.coordinator_ = nullptr;
+        other.cat_request_ = nullptr;
+    }
+    ConcurrencyLimitSession &operator=(ConcurrencyLimitSession &&other) noexcept {
+        if (this != &other) {
+            release();
+            coordinator_ = other.coordinator_;
+            permit_ = std::move(other.permit_);
+            cat_request_ = other.cat_request_;
+            other.coordinator_ = nullptr;
+            other.cat_request_ = nullptr;
+        }
+        return *this;
+    }
+
+    void release() noexcept {
+        if (!coordinator_) {
+            return;
+        }
+        ConcurrencyLimitCoordinator *coordinator = coordinator_;
+        AiServerCatRequest *cat_request = cat_request_;
+        coordinator_ = nullptr;
+        cat_request_ = nullptr;
+        coordinator->release_async(std::move(permit_), cat_request);
+    }
+
+private:
+    ConcurrencyLimitCoordinator *coordinator_ = nullptr;
+    ConcurrencyPermit permit_;
+    AiServerCatRequest *cat_request_ = nullptr;
+};
+
+template<std::size_t StackCapacity>
+std::string_view format_concurrency_limit_key(std::string_view username, std::string_view model_name,
+                                              std::array<char, StackCapacity> &stack_buf, std::string &heap_buf) {
+    std::array<char, std::numeric_limits<std::size_t>::digits10 + 2> len_buf{};
+    const auto converted = std::to_chars(len_buf.data(), len_buf.data() + len_buf.size(), username.size());
+    const std::size_t len_digits =
+            converted.ec == std::errc{} ? static_cast<std::size_t>(converted.ptr - len_buf.data()) : 0;
+    const std::size_t total = len_digits + 1 + username.size() + 1 + model_name.size();
+    if (total <= StackCapacity) {
+        char *out = stack_buf.data();
+        std::memcpy(out, len_buf.data(), len_digits);
+        out += len_digits;
+        *out++ = ':';
+        if (!username.empty()) {
+            std::memcpy(out, username.data(), username.size());
+            out += username.size();
+        }
+        *out++ = ':';
+        if (!model_name.empty()) {
+            std::memcpy(out, model_name.data(), model_name.size());
+        }
+        return std::string_view(stack_buf.data(), total);
+    }
+    heap_buf.clear();
+    heap_buf.reserve(total);
+    heap_buf.append(len_buf.data(), len_digits);
+    heap_buf.push_back(':');
+    heap_buf.append(username);
+    heap_buf.push_back(':');
+    heap_buf.append(model_name);
+    return heap_buf;
+}
+
 std::string_view io_buf_view(const mem::IoBuf &body) noexcept {
     return body ? std::string_view(reinterpret_cast<const char *>(body.readable_data()), body.readable())
                 : std::string_view{};
@@ -2797,8 +2879,39 @@ async::Task<void> LlmRequestHandler::handle(http::HttpExchange &exchange, LlmWir
                                       *metrics_, cat_request);
     }
 
+    ConcurrencyLimitSession concurrency_limit;
+    if (concurrency_limiters_ != nullptr && authorized->route->concurrency_limit) {
+        std::array<char, 256> key_stack{};
+        std::string key_heap;
+        const std::string_view concurrency_key = format_concurrency_limit_key(
+                authenticated->principal().username(), authorized->model_name, key_stack, key_heap);
+        auto acquired = co_await concurrency_limiters_->acquire(
+                concurrency_key, authorized->route->concurrency_limit->max_concurrency_per_user, cat_request);
+        if (!acquired) {
+            LOG(LOG_LLM, WARN) << "concurrency limit check failed open model=" << log::quoted(authorized->model_name)
+                               << " error=" << static_cast<int>(acquired.error().code)
+                               << " http_status=" << acquired.error().status_code;
+        } else if (acquired->decision == ConcurrencyDecision::Denied) {
+            std::string message = "concurrency limit exceeded for model: ";
+            message.append(authorized->model_name);
+            co_await send_error(exchange, cat_request, protocol,
+                                LlmError{
+                                        .status_code = 429,
+                                        .code = "concurrency_limit_exceeded",
+                                        .type = "rate_limit_error",
+                                        .message = message,
+                                        .field = "model",
+                                });
+            co_return;
+        } else {
+            concurrency_limit =
+                    ConcurrencyLimitSession(*concurrency_limiters_, std::move(acquired->permit), cat_request);
+        }
+    }
+
     auto plan = resolve_execution_plan(*authorized, protocol, *route_key, *provider_runtime_,
-                                       event::EventLoop::current().now(), exchange.pool());
+                                       event::EventLoop::current().now(), exchange.pool(),
+                                       authenticated->principal().username());
     if (!plan) {
         co_await send_error(exchange, cat_request, protocol, plan_error(protocol, plan.error()));
         co_return;

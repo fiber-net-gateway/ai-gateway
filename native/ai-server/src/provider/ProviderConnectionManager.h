@@ -10,6 +10,7 @@
 #include <chrono>
 #include <cstdint>
 #include <expected>
+#include <optional>
 #include <span>
 #include <string>
 #include <string_view>
@@ -75,16 +76,22 @@ public:
                                        ProviderPoolOptions pool_options = {}) noexcept;
     ProviderConnectionManager(event::EventLoopGroup &workers, dns::SharedDnsCache2 &dns_cache,
                               ProviderPoolOptions pool_options, WorkerDnsService::Options dns_options) noexcept;
+    ProviderConnectionManager(event::EventLoopGroup &workers, dns::SharedDnsCache2 &dns_cache,
+                              http::StealableHttp1ConnectionPoolSet &shared_pool,
+                              WorkerDnsService::Options dns_options = {}) noexcept;
     ~ProviderConnectionManager();
 
     [[nodiscard]] async::Task<bool> init() noexcept;
     [[nodiscard]] async::Task<void> shutdown() noexcept;
 
-    // The single process-wide outbound HTTP/1 pool set, shared with the
-    // sensitive detection client (and any future internal HTTP consumer).
-    // Borrowers must not outlive this manager and must quiesce before
-    // shutdown() drains the pool.
-    [[nodiscard]] http::StealableHttp1ConnectionPoolSet &pool() noexcept { return pool_; }
+    // The outbound HTTP/1 pool set this manager dials through: the shared pool
+    // it was constructed with, otherwise the manager's own pool. Lets another
+    // internal HTTP consumer share that pool instead of opening a second one
+    // (the test harness wires sensitive detection this way; in AiServer the
+    // detector borrows the shared pool from its owner directly). Borrowers must
+    // not outlive this manager and must quiesce before shutdown() drains a pool
+    // it owns.
+    [[nodiscard]] http::StealableHttp1ConnectionPoolSet &pool() noexcept { return *pool_; }
 
     [[nodiscard]] async::Task<std::expected<ProviderConnectionLease, ProviderConnectionError>>
     acquire(const ResolvedProviderAttempt &attempt, std::chrono::milliseconds connect_timeout,
@@ -96,7 +103,8 @@ private:
     event::EventLoopGroup *workers_ = nullptr;
     dns::SharedDnsCache2 *dns_cache_ = nullptr;
     WorkerDnsService dns_;
-    http::StealableHttp1ConnectionPoolSet pool_;
+    std::optional<http::StealableHttp1ConnectionPoolSet> owned_pool_;
+    http::StealableHttp1ConnectionPoolSet *pool_ = nullptr;
     bool pool_initialized_ = false;
     bool initialized_ = false;
 };

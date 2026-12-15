@@ -11,6 +11,8 @@ import { llmCallAuditUsageComponentsMigration } from './migrations/008-llm-call-
 
 import { openaiResponsesProtocolMigration } from './migrations/009-openai-responses-protocol.js'
 import { openaiEmbeddingProtocolMigration } from './migrations/010-openai-embedding-protocol.js'
+import { modelConcurrencyLimitMigration } from './migrations/011-model-concurrency-limit.js'
+import { providerVipKeysMigration } from './migrations/012-provider-vip-keys.js'
 
 const migrations = [
   userModuleMigration,
@@ -23,6 +25,8 @@ const migrations = [
   llmCallAuditUsageComponentsMigration,
   openaiResponsesProtocolMigration,
   openaiEmbeddingProtocolMigration,
+  modelConcurrencyLimitMigration,
+  providerVipKeysMigration,
 ]
 
 export async function runMigrations(pool: Pool): Promise<void> {

@@ -20,6 +20,12 @@ export interface MarketplaceTokenRecord {
   updatedAt: string
 }
 
+export interface MarketplaceProviderVipKeyRecord {
+  userId: string
+  username: string
+  tokenIds: string[]
+}
+
 export interface MarketplaceProtocolRecord {
   type: ProviderProtocolType
   path: string
@@ -35,6 +41,7 @@ export interface MarketplaceProviderRecord {
   baseUrl: string
   protocols: MarketplaceProtocolRecord[]
   tokens: MarketplaceTokenRecord[]
+  vipKeys: MarketplaceProviderVipKeyRecord[]
   createdBy: string
   createdAt: string
   updatedBy: string
@@ -61,6 +68,9 @@ export interface MarketplaceModelRecord {
   rateLimit: null | {
     windowDurationMillis: string
     maxTokensPerWindow: string
+  }
+  concurrencyLimit: null | {
+    maxConcurrencyPerUser: string
   }
   allowUserGroups: Array<{ id: string; name: string }>
   providerBindings: MarketplaceModelProviderBindingRecord[]
@@ -221,6 +231,11 @@ export type TokenMutationInput =
   | { id: string; name: string; secretAction: 'delete' }
   | { name: string; secretAction: 'replace'; value: string }
 
+export interface ProviderVipKeyMutationInput {
+  userId: string
+  tokenNames: string[]
+}
+
 export interface ProviderMutationInput {
   displayName: string
   baseUrl: string
@@ -230,6 +245,7 @@ export interface ProviderMutationInput {
     tokens: TokenMutationInput[]
     confirmUnauthenticated?: boolean
   }
+  vipKeys?: ProviderVipKeyMutationInput[]
   confirmProviderImpact?: boolean
 }
 
@@ -256,6 +272,9 @@ export interface ModelMutationInput {
     windowDurationMillis: string
     maxTokensPerWindow: string
   }
+  concurrencyLimit?: null | {
+    maxConcurrencyPerUser: string
+  }
 }
 
 export interface ValidationIssue {
@@ -271,6 +290,14 @@ export interface ProviderTokenSafeView {
   configured: true
   fingerprintSuffix: string
   updatedAt: string
+  vipOwner: { userId: string; username: string } | null
+}
+
+export interface ProviderVipKeySafeView {
+  userId: string
+  username: string
+  tokenIds: string[]
+  tokenNames: string[]
 }
 
 export interface ProviderAdminView {
@@ -280,6 +307,9 @@ export interface ProviderAdminView {
   baseUrl: string
   protocols: MarketplaceProtocolRecord[]
   tokens: ProviderTokenSafeView[]
+  vipKeys: ProviderVipKeySafeView[]
+  sharedTokenCount: number
+  vipTokenCount: number
 }
 
 export interface ProviderAdminSummaryView extends ProviderAdminView {
@@ -348,6 +378,7 @@ export interface AdminModelDetailView extends AdminModelView {
   fallbackEnabled: boolean
   retryableStatuses: number[]
   rateLimit: MarketplaceModelRecord['rateLimit']
+  concurrencyLimit: MarketplaceModelRecord['concurrencyLimit']
   allowUserGroups: MarketplaceModelRecord['allowUserGroups']
   providers: ModelProviderAdminView[]
   draft: {

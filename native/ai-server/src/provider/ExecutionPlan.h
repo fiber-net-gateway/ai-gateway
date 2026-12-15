@@ -35,6 +35,7 @@ struct ResolvedProviderAttempt {
     const ProviderApiToken *api_token = nullptr;
     ProviderRuntimeState *runtime = nullptr;
     bool fallback = false;
+    bool vip_token = false;
 };
 
 struct ResolvedExecutionPlan {
@@ -47,7 +48,7 @@ struct ResolvedExecutionPlan {
 [[nodiscard]] std::expected<ResolvedExecutionPlan, ExecutionPlanError>
 resolve_execution_plan(const AuthorizedModel &model, LlmWireProtocol protocol, ProviderRouteKey route_key,
                        ProviderRuntimeRegistry &runtime_registry, ProviderRuntimeState::TimePoint now,
-                       mem::BufPool &pool) noexcept;
+                       mem::BufPool &pool, std::string_view username = {}) noexcept;
 
 [[nodiscard]] std::uint64_t rendezvous_score(const ProviderRouteKey &route_key,
                                              std::string_view candidate_key) noexcept;

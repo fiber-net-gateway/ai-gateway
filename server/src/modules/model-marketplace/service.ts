@@ -93,6 +93,27 @@ function revisionFromEtag(etag: string | undefined): number {
 }
 
 function safeProvider(provider: MarketplaceProviderRecord): ProviderAdminView {
+  const tokenById = new Map(provider.tokens.map((token) => [token.id, token]))
+  const ownerByTokenId = new Map<string, { userId: string; username: string }>()
+  const vipKeys = [...(provider.vipKeys ?? [])]
+    .sort((left, right) => left.username.localeCompare(right.username, 'en'))
+    .map((entry) => {
+      const boundTokens = entry.tokenIds
+        .map((tokenId) => tokenById.get(tokenId))
+        .filter((token): token is NonNullable<typeof token> => Boolean(token))
+        .sort((left, right) => left.name.localeCompare(right.name, 'en'))
+      for (const token of boundTokens) {
+        ownerByTokenId.set(token.id, { userId: entry.userId, username: entry.username })
+      }
+      return {
+        userId: entry.userId,
+        username: entry.username,
+        tokenIds: boundTokens.map((token) => token.id),
+        tokenNames: boundTokens.map((token) => token.name),
+      }
+    })
+    .filter((entry) => entry.tokenIds.length > 0)
+  const vipTokenCount = ownerByTokenId.size
   return {
     id: provider.id,
     providerName: provider.providerName,
@@ -105,7 +126,11 @@ function safeProvider(provider: MarketplaceProviderRecord): ProviderAdminView {
       configured: true,
       fingerprintSuffix: token.fingerprintSuffix,
       updatedAt: token.updatedAt,
+      vipOwner: ownerByTokenId.get(token.id) ?? null,
     })),
+    vipKeys,
+    sharedTokenCount: Math.max(provider.tokens.length - vipTokenCount, 0),
+    vipTokenCount,
   }
 }
 
@@ -546,7 +571,16 @@ export class ModelMarketplaceService {
       'marketplace.provider.created',
       built.id,
       input.environmentId,
-      { providerName: built.providerName, revision: String(draft.revision) },
+      {
+        providerName: built.providerName,
+        vipKeyCount: built.vipKeys.reduce((sum, entry) => sum + entry.tokenIds.length, 0),
+        vipUsers: built.vipKeys.map((entry) => ({
+          userId: entry.userId,
+          username: entry.username,
+          tokenCount: entry.tokenIds.length,
+        })),
+        revision: String(draft.revision),
+      },
     )
     const latest = (await this.store.getEnvironment(input.environmentId))!
     return {
@@ -625,6 +659,12 @@ export class ModelMarketplaceService {
         providerId: input.providerId,
         providerName: built.providerName,
         affectedModelIds: affectedModels.map((model) => model.id),
+        vipKeyCount: built.vipKeys.reduce((sum, entry) => sum + entry.tokenIds.length, 0),
+        vipUsers: built.vipKeys.map((entry) => ({
+          userId: entry.userId,
+          username: entry.username,
+          tokenCount: entry.tokenIds.length,
+        })),
         revision: String(draft.revision),
       },
     )
@@ -748,13 +788,31 @@ export class ModelMarketplaceService {
         },
         mutation,
       )
-    } else if (provider.tokens.length === 1 && !input.confirmUnauthenticated) {
-      throw new DomainError(
-        'UNAUTHENTICATED_PROVIDER_CONFIRMATION_REQUIRED',
-        409,
-        '删除最后一个 Token 需要确认无凭据调用风险',
-        { affectedModels: affectedModels.map((model) => model.id) },
+    } else {
+      const boundVip = (provider.vipKeys ?? []).find((entry) =>
+        entry.tokenIds.includes(input.tokenId!),
       )
+      if (boundVip) {
+        throw new DomainError(
+          'PROVIDER_TOKEN_BOUND_TO_VIP_USER',
+          409,
+          `该 Token 已分配给 VIP 用户“${boundVip.username}”，请先解除 VIP 绑定后再删除`,
+          {
+            field: '/vipKeys',
+            userId: boundVip.userId,
+            username: boundVip.username,
+            tokenId: input.tokenId,
+          },
+        )
+      }
+      if (provider.tokens.length === 1 && !input.confirmUnauthenticated) {
+        throw new DomainError(
+          'UNAUTHENTICATED_PROVIDER_CONFIRMATION_REQUIRED',
+          409,
+          '删除最后一个 Token 需要确认无凭据调用风险',
+          { affectedModels: affectedModels.map((model) => model.id) },
+        )
+      }
     }
     const now = this.clock.now().toISOString()
     const nextTokens = provider.tokens
@@ -908,6 +966,31 @@ export class ModelMarketplaceService {
     const issues = activeModels(environment).flatMap((model) =>
       validateModelGraph(model, environment.draft.providers),
     )
+    for (const provider of activeProviders(environment)) {
+      const vipKeys = provider.vipKeys ?? []
+      if (!vipKeys.length) continue
+      const vipTokenIds = new Set(vipKeys.flatMap((entry) => entry.tokenIds))
+      const sharedCount = provider.tokens.filter((token) => !vipTokenIds.has(token.id)).length
+      if (provider.tokens.length > 0 && sharedCount === 0) {
+        issues.push({
+          code: 'PROVIDER_SHARED_POOL_EMPTY',
+          message: `供应商“${provider.displayName}”的所有上游 Token 均已分配给 VIP 用户，普通用户将无法路由到此供应商`,
+          field: `/providers/${provider.id}/vipKeys`,
+          severity: 'WARNING',
+        })
+      }
+      for (const [vipIndex, entry] of vipKeys.entries()) {
+        const user = await this.userStore.getUserById(entry.userId)
+        if (!user || user.status !== 'ACTIVE') {
+          issues.push({
+            code: 'PROVIDER_VIP_USER_INACTIVE',
+            message: `供应商“${provider.displayName}”的 VIP 用户“${entry.username}”当前非活跃状态`,
+            field: `/providers/${provider.id}/vipKeys/${vipIndex}/userId`,
+            severity: 'WARNING',
+          })
+        }
+      }
+    }
     return {
       valid: !issues.some((issue) => issue.severity === 'ERROR'),
       issues,
@@ -1529,6 +1612,7 @@ export class ModelMarketplaceService {
       fallbackEnabled: model.fallbackEnabled,
       retryableStatuses: [...model.retryableStatuses],
       rateLimit: copy(model.rateLimit),
+      concurrencyLimit: copy(model.concurrencyLimit),
       allowUserGroups: copy(model.allowUserGroups),
       providers: model.providerBindings.flatMap((binding) => {
         const provider = providerById.get(binding.providerId)
@@ -1594,6 +1678,7 @@ export class ModelMarketplaceService {
         (left, right) => left - right,
       ),
       rateLimit: copy(input.input.rateLimit),
+      concurrencyLimit: copy(input.input.concurrencyLimit ?? null),
       allowUserGroups,
       providerBindings: copy(input.input.providers),
       createdBy: input.previous?.createdBy ?? input.actorId,
@@ -1619,6 +1704,7 @@ export class ModelMarketplaceService {
         retryableStatuses: [...model.retryableStatuses],
       },
       rateLimit: copy(model.rateLimit),
+      concurrencyLimit: copy(model.concurrencyLimit),
     }
   }
 
@@ -1676,6 +1762,36 @@ export class ModelMarketplaceService {
       oldTokens: input.previous?.tokens ?? [],
       authentication: input.mutation.authentication,
     })
+    let vipKeys: MarketplaceProviderRecord['vipKeys']
+    try {
+      vipKeys = await this.buildVipKeys({
+        tokens,
+        mutationVipKeys: input.mutation.vipKeys,
+        previousVipKeys: input.previous?.vipKeys ?? [],
+      })
+    } catch (error) {
+      await this.discardProviderSecrets(
+        {
+          id: providerId,
+          providerName,
+          ownership: 'SHARED',
+          ownerModelId: null,
+          displayName: input.mutation.displayName.trim(),
+          baseUrl: input.mutation.baseUrl,
+          protocols: [],
+          tokens,
+          vipKeys: [],
+          createdBy: input.actorId,
+          createdAt: input.now,
+          updatedBy: input.actorId,
+          updatedAt: input.now,
+          archivedAt: null,
+        },
+        input.environment,
+        input.now,
+      )
+      throw error
+    }
     return {
       id: providerId,
       providerName,
@@ -1688,12 +1804,70 @@ export class ModelMarketplaceService {
         upstreamModelName: protocol.upstreamModelName.trim(),
       })),
       tokens,
+      vipKeys,
       createdBy: input.previous?.createdBy ?? input.actorId,
       createdAt: input.previous?.createdAt ?? input.now,
       updatedBy: input.actorId,
       updatedAt: input.now,
       archivedAt: null,
     }
+  }
+
+  private async buildVipKeys(input: {
+    tokens: MarketplaceProviderRecord['tokens']
+    mutationVipKeys: ProviderMutationInput['vipKeys']
+    previousVipKeys: MarketplaceProviderRecord['vipKeys']
+  }): Promise<MarketplaceProviderRecord['vipKeys']> {
+    if (input.mutationVipKeys === undefined) {
+      const validTokenIds = new Set(input.tokens.map((token) => token.id))
+      return input.previousVipKeys
+        .map((entry) => ({
+          userId: entry.userId,
+          username: entry.username,
+          tokenIds: entry.tokenIds.filter((tokenId) => validTokenIds.has(tokenId)),
+        }))
+        .filter((entry) => entry.tokenIds.length > 0)
+    }
+    const tokenIdByName = new Map(input.tokens.map((token) => [token.name, token.id]))
+    const previousByUserId = new Map(input.previousVipKeys.map((entry) => [entry.userId, entry]))
+    const result: MarketplaceProviderRecord['vipKeys'] = []
+    for (const [vipIndex, entry] of input.mutationVipKeys.entries()) {
+      const field = `/provider/vipKeys/${vipIndex}/userId`
+      const user = await this.userStore.getUserById(entry.userId)
+      if (!user) {
+        throw new DomainError('PROVIDER_VIP_USER_NOT_FOUND', 422, '指定的 VIP 用户不存在', {
+          field,
+          userId: entry.userId,
+        })
+      }
+      const existingBinding = previousByUserId.get(entry.userId)
+      if (!existingBinding && user.status !== 'ACTIVE') {
+        throw new DomainError(
+          'PROVIDER_VIP_USER_INACTIVE',
+          422,
+          `用户“${user.username}”当前非活跃状态，不能新增 VIP 独享 Key 绑定`,
+          { field, userId: entry.userId, status: user.status },
+        )
+      }
+      const tokenIds = entry.tokenNames.map((tokenName) => {
+        const tokenId = tokenIdByName.get(tokenName)
+        if (!tokenId) {
+          throw new DomainError(
+            'PROVIDER_VIP_TOKEN_NOT_FOUND',
+            422,
+            `VIP 独享 Key 引用的 Token“${tokenName}”不存在`,
+            { field: `/provider/vipKeys/${vipIndex}/tokenNames` },
+          )
+        }
+        return tokenId
+      })
+      result.push({
+        userId: user.id,
+        username: user.username,
+        tokenIds,
+      })
+    }
+    return result.sort((left, right) => left.username.localeCompare(right.username, 'en'))
   }
 
   private async buildTokens(input: {

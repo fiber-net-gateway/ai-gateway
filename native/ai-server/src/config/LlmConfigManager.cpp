@@ -806,6 +806,11 @@ void ModelsNode::rebuild_current() {
                     .max_tokens_per_window = model.rate_limit->max_tokens_per_window,
             };
         }
+        if (model.concurrency_limit) {
+            route.concurrency_limit = CompiledModelConcurrencyLimitRule{
+                    .max_concurrency_per_user = model.concurrency_limit->max_concurrency_per_user,
+            };
+        }
         routes.push_back(std::move(route));
     }
 

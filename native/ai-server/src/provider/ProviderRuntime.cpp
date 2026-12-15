@@ -94,6 +94,23 @@ void ProviderRuntimeState::retain_tokens(const std::vector<ProviderApiToken> &to
     });
 }
 
+void ProviderRuntimeState::retain_tokens(const ProviderConfigSnapshot &config) {
+    std::erase_if(tokens_, [&config](const TokenState &state) {
+        const bool in_shared =
+                std::any_of(config.api_tokens.begin(), config.api_tokens.end(),
+                            [&state](const ProviderApiToken &token) { return token.name == state.name; });
+        if (in_shared) {
+            return false;
+        }
+        const bool in_vip =
+                std::any_of(config.vip_keys.begin(), config.vip_keys.end(), [&state](const ProviderVipKey &vip) {
+                    return std::any_of(vip.api_tokens.begin(), vip.api_tokens.end(),
+                                       [&state](const ProviderApiToken &token) { return token.name == state.name; });
+                });
+        return !in_vip;
+    });
+}
+
 ProviderRuntimeState &ProviderRuntimeRegistry::state_for(std::string_view provider_name) {
     const auto found = states_.find(provider_name);
     if (found != states_.end()) {
@@ -110,7 +127,7 @@ void ProviderRuntimeRegistry::reconcile(const LlmProjectSnapshot &project) {
         if (!provider || !provider->config) {
             continue;
         }
-        state_for(provider->name).retain_tokens(provider->config->api_tokens);
+        state_for(provider->name).retain_tokens(*provider->config);
     }
 }
 

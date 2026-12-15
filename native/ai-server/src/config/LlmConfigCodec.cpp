@@ -1,4 +1,5 @@
 #include "LlmConfigCodec.h"
+#include "../auth/Bt1TokenVerifier.h"
 #include "../provider/ProviderEndpoint.h"
 
 #include <algorithm>
@@ -13,6 +14,7 @@
 #include <fiber/common/json/JsonParse.h>
 #include <fiber/common/json/JsonParser.h>
 #include <fiber/common/json/JsonValue.h>
+#include <fiber/common/json/Utf.h>
 #include <fiber/common/mem/BufPool.h>
 #include <fiber/common/util/Base64.h>
 
@@ -370,6 +372,64 @@ std::expected<std::optional<ModelRateLimitConfig>, LlmConfigError> parse_rate_li
             ModelRateLimitConfig{.window_duration_millis = **window, .max_tokens_per_window = **max_tokens});
 }
 
+std::expected<std::optional<ModelConcurrencyLimitConfig>, LlmConfigError>
+parse_concurrency_limit(const JsonAny *value, std::string_view base_path) {
+    if (!value || value->is_null()) {
+        return std::optional<ModelConcurrencyLimitConfig>{};
+    }
+    auto object_result = require_object(value, base_path);
+    if (!object_result) {
+        return std::unexpected(std::move(object_result.error()));
+    }
+    const JsonObject<JsonAny> &object = **object_result;
+    auto max_concurrency = optional_integer(object, {"max-concurrency-per-user", "maxConcurrencyPerUser"},
+                                            std::string(base_path) + ".max-concurrency-per-user");
+    if (!max_concurrency) {
+        return std::unexpected(std::move(max_concurrency.error()));
+    }
+    if (!*max_concurrency) {
+        return std::unexpected(missing_field(std::string(base_path) + ".max-concurrency-per-user"));
+    }
+    if (**max_concurrency <= 0) {
+        return std::unexpected(
+                invalid_field(std::string(base_path) + ".max-concurrency-per-user", "must be greater than zero"));
+    }
+    return std::optional<ModelConcurrencyLimitConfig>(ModelConcurrencyLimitConfig{
+            .max_concurrency_per_user = static_cast<std::uint64_t>(**max_concurrency),
+    });
+}
+
+std::expected<std::vector<ProviderApiToken>, LlmConfigError>
+parse_provider_api_tokens(const JsonArray<JsonAny> &array, std::string_view base_path,
+                          std::unordered_set<std::string> &seen_token_names) {
+    std::vector<ProviderApiToken> tokens;
+    tokens.reserve(array.size());
+    for (std::size_t i = 0; i < array.size(); ++i) {
+        const std::string path = std::string(base_path) + "[" + std::to_string(i) + "]";
+        auto item = require_object(&array[i], path);
+        if (!item) {
+            return std::unexpected(std::move(item.error()));
+        }
+        auto token_name = require_text(**item, {"name"}, path + ".name");
+        if (!token_name) {
+            return std::unexpected(std::move(token_name.error()));
+        }
+        auto token = require_text(**item, {"token"}, path + ".token");
+        if (!token) {
+            return std::unexpected(std::move(token.error()));
+        }
+        if (token_name->empty() || token->empty()) {
+            return std::unexpected(invalid_field(path, "token name and value must not be empty"));
+        }
+        if (!seen_token_names.emplace(*token_name).second) {
+            return std::unexpected(
+                    make_error(LlmConfigErrorCode::DuplicateValue, path + ".name", "duplicate provider token name"));
+        }
+        tokens.push_back(ProviderApiToken{.name = std::string(*token_name), .token = std::string(*token)});
+    }
+    return tokens;
+}
+
 } // namespace
 
 bool valid_provider_name(std::string_view name) noexcept { return valid_name(name, 128, false); }
@@ -572,38 +632,69 @@ parse_provider_config(std::string_view content, std::string_view md5, std::strin
     snapshot.name = std::string(expected_name);
     snapshot.base_url = std::move(normalized_url);
 
+    std::unordered_set<std::string> seen_token_names;
     const JsonAny *tokens = find_alias(data, {"api-tokens", "apiTokens"});
     if (tokens && !tokens->is_null()) {
         auto tokens_result = require_array(tokens, "data.api-tokens");
         if (!tokens_result) {
             return std::unexpected(std::move(tokens_result.error()));
         }
-        std::unordered_set<std::string> seen;
-        snapshot.api_tokens.reserve((**tokens_result).size());
-        for (std::size_t i = 0; i < (**tokens_result).size(); ++i) {
-            const std::string path = "data.api-tokens[" + std::to_string(i) + "]";
-            auto item = require_object(&(**tokens_result)[i], path);
+        auto parsed_tokens = parse_provider_api_tokens(**tokens_result, "data.api-tokens", seen_token_names);
+        if (!parsed_tokens) {
+            return std::unexpected(std::move(parsed_tokens.error()));
+        }
+        snapshot.api_tokens = std::move(*parsed_tokens);
+    }
+
+    const JsonAny *vip_keys = find_alias(data, {"vip-key", "vipKey"});
+    if (vip_keys && !vip_keys->is_null()) {
+        auto vip_keys_result = require_array(vip_keys, "data.vip-key");
+        if (!vip_keys_result) {
+            return std::unexpected(std::move(vip_keys_result.error()));
+        }
+        std::unordered_set<std::string> seen_vip_users;
+        snapshot.vip_keys.reserve((**vip_keys_result).size());
+        for (std::size_t i = 0; i < (**vip_keys_result).size(); ++i) {
+            const std::string path = "data.vip-key[" + std::to_string(i) + "]";
+            auto item = require_object(&(**vip_keys_result)[i], path);
             if (!item) {
                 return std::unexpected(std::move(item.error()));
             }
-            auto token_name = require_text(**item, {"name"}, path + ".name");
-            if (!token_name) {
-                return std::unexpected(std::move(token_name.error()));
+            auto authed_user = require_text(**item, {"authed-user", "authedUser"}, path + ".authed-user");
+            if (!authed_user) {
+                return std::unexpected(std::move(authed_user.error()));
             }
-            auto token = require_text(**item, {"token"}, path + ".token");
-            if (!token) {
-                return std::unexpected(std::move(token.error()));
+            if (authed_user->empty() || authed_user->size() > kBt1MaxUsernameBytes ||
+                !json::utf8_validate(authed_user->data(), authed_user->size())) {
+                return std::unexpected(invalid_field(path + ".authed-user", "invalid vip authed-user"));
             }
-            if (token_name->empty() || token->empty()) {
-                return std::unexpected(invalid_field(path, "token name and value must not be empty"));
+            if (!seen_vip_users.emplace(*authed_user).second) {
+                return std::unexpected(make_error(LlmConfigErrorCode::DuplicateValue, path + ".authed-user",
+                                                  "duplicate vip authed-user"));
             }
-            if (!seen.emplace(*token_name).second) {
-                return std::unexpected(make_error(LlmConfigErrorCode::DuplicateValue, path + ".name",
-                                                  "duplicate provider token name"));
+            auto vip_tokens_result =
+                    require_array(find_alias(**item, {"api-tokens", "apiTokens"}), path + ".api-tokens");
+            if (!vip_tokens_result) {
+                return std::unexpected(std::move(vip_tokens_result.error()));
             }
-            snapshot.api_tokens.push_back(
-                    ProviderApiToken{.name = std::string(*token_name), .token = std::string(*token)});
+            if ((**vip_tokens_result).empty()) {
+                return std::unexpected(
+                        invalid_field(path + ".api-tokens", "vip user must have at least one api token"));
+            }
+            auto parsed_vip_tokens =
+                    parse_provider_api_tokens(**vip_tokens_result, path + ".api-tokens", seen_token_names);
+            if (!parsed_vip_tokens) {
+                return std::unexpected(std::move(parsed_vip_tokens.error()));
+            }
+            snapshot.vip_keys.push_back(ProviderVipKey{
+                    .authed_user = std::string(*authed_user),
+                    .api_tokens = std::move(*parsed_vip_tokens),
+            });
         }
+        std::sort(snapshot.vip_keys.begin(), snapshot.vip_keys.end(),
+                  [](const ProviderVipKey &left, const ProviderVipKey &right) {
+                      return left.authed_user < right.authed_user;
+                  });
     }
 
     auto protocols_result = require_array(find_alias(data, {"protocol", "protocols"}), "data.protocol");
@@ -777,6 +868,13 @@ std::expected<ModelsConfigSnapshot, LlmConfigError> parse_models_config(std::str
         }
         definition.rate_limit = std::move(*rate_limit);
 
+        auto concurrency_limit = parse_concurrency_limit(find_alias(**item, {"concurrency-limit", "concurrencyLimit"}),
+                                                         base_path + ".concurrency-limit");
+        if (!concurrency_limit) {
+            return std::unexpected(std::move(concurrency_limit.error()));
+        }
+        definition.concurrency_limit = std::move(*concurrency_limit);
+
         definition.sensitive_filter = SensitiveFilterMode::Disable;
         if (const JsonAny *sensitive_filter = find_alias(**item, {"sensitive-filter", "sensitiveFilter"});
             sensitive_filter && !sensitive_filter->is_null()) {
@@ -798,6 +896,37 @@ std::expected<ModelsConfigSnapshot, LlmConfigError> parse_models_config(std::str
         snapshot.models.push_back(std::move(definition));
     }
     return snapshot;
+}
+
+std::expected<std::vector<ProviderApiToken>, LlmConfigError>
+parse_provider_api_tokens(const JsonArray<JsonAny> &array, std::string_view base_path,
+                          std::unordered_set<std::string> &seen_token_names) {
+    std::vector<ProviderApiToken> tokens;
+    tokens.reserve(array.size());
+    for (std::size_t i = 0; i < array.size(); ++i) {
+        const std::string path = std::string(base_path) + "[" + std::to_string(i) + "]";
+        auto item = require_object(&array[i], path);
+        if (!item) {
+            return std::unexpected(std::move(item.error()));
+        }
+        auto token_name = require_text(**item, {"name"}, path + ".name");
+        if (!token_name) {
+            return std::unexpected(std::move(token_name.error()));
+        }
+        auto token = require_text(**item, {"token"}, path + ".token");
+        if (!token) {
+            return std::unexpected(std::move(token.error()));
+        }
+        if (token_name->empty() || token->empty()) {
+            return std::unexpected(invalid_field(path, "token name and value must not be empty"));
+        }
+        if (!seen_token_names.emplace(*token_name).second) {
+            return std::unexpected(
+                    make_error(LlmConfigErrorCode::DuplicateValue, path + ".name", "duplicate provider token name"));
+        }
+        tokens.push_back(ProviderApiToken{.name = std::string(*token_name), .token = std::string(*token)});
+    }
+    return tokens;
 }
 
 } // namespace fiber::ai_server

@@ -27,6 +27,8 @@ interface EditorState {
   rateLimitEnabled: boolean
   rateLimitWindow: string
   rateLimitTokens: string
+  concurrencyLimitEnabled: boolean
+  concurrencyLimitMaxPerUser: string
 }
 
 function emptyEditor(): EditorState {
@@ -44,6 +46,8 @@ function emptyEditor(): EditorState {
     rateLimitEnabled: false,
     rateLimitWindow: '60000',
     rateLimitTokens: '100000',
+    concurrencyLimitEnabled: false,
+    concurrencyLimitMaxPerUser: '10',
   }
 }
 
@@ -67,6 +71,8 @@ function editorFromDetail(detail: MarketplaceModelDetail): EditorState {
     rateLimitEnabled: detail.rateLimit !== null,
     rateLimitWindow: detail.rateLimit?.windowDurationMillis ?? '60000',
     rateLimitTokens: detail.rateLimit?.maxTokensPerWindow ?? '100000',
+    concurrencyLimitEnabled: detail.concurrencyLimit !== null,
+    concurrencyLimitMaxPerUser: detail.concurrencyLimit?.maxConcurrencyPerUser ?? '10',
   }
 }
 
@@ -104,6 +110,11 @@ function mutationFromEditor(editor: EditorState): ModelMutation {
       ? {
           windowDurationMillis: editor.rateLimitWindow.trim(),
           maxTokensPerWindow: editor.rateLimitTokens.trim(),
+        }
+      : null,
+    concurrencyLimit: editor.concurrencyLimitEnabled
+      ? {
+          maxConcurrencyPerUser: editor.concurrencyLimitMaxPerUser.trim(),
         }
       : null,
   }
@@ -423,6 +434,28 @@ export function ModelEditorPage({
                 />
               </label>
             </>
+          )}
+          <label className="checkbox-field full-field">
+            <input
+              type="checkbox"
+              checked={editor.concurrencyLimitEnabled}
+              onChange={(event) =>
+                setEditor({ ...editor, concurrencyLimitEnabled: event.target.checked })
+              }
+            />
+            <span>启用模型单用户并发限制（超限返回 HTTP 429）</span>
+          </label>
+          {editor.concurrencyLimitEnabled && (
+            <label>
+              <span>单用户最大并发数</span>
+              <input
+                inputMode="numeric"
+                value={editor.concurrencyLimitMaxPerUser}
+                onChange={(event) =>
+                  setEditor({ ...editor, concurrencyLimitMaxPerUser: event.target.value })
+                }
+              />
+            </label>
           )}
         </div>
       </section>
