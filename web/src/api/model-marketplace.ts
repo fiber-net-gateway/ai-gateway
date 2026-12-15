@@ -153,6 +153,7 @@ export interface MarketplaceModelDetail extends MarketplaceModelSummary {
   fallbackEnabled: boolean
   retryableStatuses: number[]
   rateLimit: null | { windowDurationMillis: string; maxTokensPerWindow: string }
+  concurrencyLimit: null | { maxConcurrencyPerUser: string }
   allowUserGroups: Array<{ id: string; name: string }>
   providers: ModelProviderView[]
   draft: { versionId: string; revision: number; state: DraftState }
@@ -190,6 +191,7 @@ export interface ModelMutation {
     retryableStatuses: number[]
   }
   rateLimit: null | { windowDurationMillis: string; maxTokensPerWindow: string }
+  concurrencyLimit: null | { maxConcurrencyPerUser: string }
 }
 
 export interface ProviderMutation {

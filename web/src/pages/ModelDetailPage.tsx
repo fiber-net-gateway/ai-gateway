@@ -289,6 +289,22 @@ export function ModelDetailPage({
                 <dd>{detail.retryableStatuses.join(', ')}</dd>
               </div>
               <div>
+                <dt>Token 限流</dt>
+                <dd>
+                  {detail.rateLimit
+                    ? `${detail.rateLimit.maxTokensPerWindow} tokens / ${detail.rateLimit.windowDurationMillis} ms`
+                    : '未启用'}
+                </dd>
+              </div>
+              <div>
+                <dt>单用户并发上限</dt>
+                <dd>
+                  {detail.concurrencyLimit
+                    ? `${detail.concurrencyLimit.maxConcurrencyPerUser} 并发 / 用户`
+                    : '未启用'}
+                </dd>
+              </div>
+              <div>
                 <dt>访问模式</dt>
                 <dd>
                   {detail.accessMode === 'APPROVAL_REQUIRED' ? '需要管理员审批' : '所有已认证用户'}
