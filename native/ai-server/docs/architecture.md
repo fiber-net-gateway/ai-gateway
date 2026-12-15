@@ -87,7 +87,7 @@ LLM 入口严格按以下顺序：
 1. 创建请求 ID、耗时和审计上下文；
 2. 从当前 worker 取得并 pin 配置快照；
 3. BT1 认证；
-4. 校验 POST、`application/json` 和 4 MiB 正文上限；
+4. 校验 POST、`application/json` 和 16 MiB 正文上限；
 5. 读取完整正文到单个 `IoBuf`；
 6. 单次遍历 JSON，抽取路由字段、计算 prompt affinity，并保存原始正文；
 7. 在 CAT 根 `URL` Transaction data 记录 `stream=true|false`；

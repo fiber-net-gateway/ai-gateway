@@ -219,9 +219,9 @@ Responses 的根成员删除不复用“只替换 value”补丁去猜测逗号�
 
 成员记录内存为 O(根成员数)，扫描为 O(正文大小)，重试为 O(根成员数 + replacement 大小)。
 设置 Responses 根成员上限 4096，超限返回 400 `too_many_request_fields`；记录数组及增长分配均受此上限约束。
-保留现有 4 MiB 入站限制；Responses Provider 上游模型名在 native 配置解析时限制为 512 UTF-8 字节，
+保留现有 16 MiB 入站限制；Responses Provider 上游模型名在 native 配置解析时限制为 512 UTF-8 字节，
 与管理端当前上游模型名限制一致，仅对新增协议建立这一约束，不改变旧协议配置接受范围。
-出站长度上限为 4 MiB + 4 KiB，覆盖单个模型名最坏 JSON 编码增量及固定策略字段；
+出站长度上限为 16 MiB + 4 KiB，覆盖单个模型名最坏 JSON 编码增量及固定策略字段；
 长度运算检查溢出，超出上限按内部改写错误终止，禁止无界增长。
 静态标点和固定策略片段复用同一小型 owned IoBuf；slice 不引用临时栈内存。
 分配失败返回服务器内部错误，不把 OOM 误报成客户端 invalid_json。
@@ -611,7 +611,7 @@ incomplete 暂归 FAILED 并显示具体 code，不新增数据库 outcome enum�
 | ID                          | 完整 item 的 id 和 call_id 不误删；不执行任何历史 HTTP 请求                                      |
 | 多次 attempt                | 不同上游 model 都被替换，策略完全一致，原始 IoBuf 不变                                           |
 | 生存期                      | parser 退出、原局部变量释放后输出切片仍有效，BufPool 生命周期正确                                |
-| 资源边界                    | 4 MiB 请求、4096 根成员边界、溢出/OOM、无效 UTF-8 replacement                                    |
+| 资源边界                    | 16 MiB 请求、4096 根成员边界、溢出/OOM、无效 UTF-8 replacement                                   |
 | 旧协议                      | 原始词法/重复字段/缺失字段不插入契约不变                                                         |
 
 亲和性测试覆盖直接 key 优先、instructions/tools/首 user 影响摘要、追加轮次不变、

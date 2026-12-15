@@ -261,7 +261,7 @@ Provider 重试会排除本次请求已经失败的实例。
 入口顺序固定为认证、请求约束、JSON 抽取、模型授权、route key、token
 限流、执行计划、Provider 调用、usage 结算。主要边界：
 
-- 请求正文最大 4 MiB；
+- 请求正文最大 16 MiB；
 - 同步成功响应最大 32 MiB，Provider 错误正文最大 4 MiB；
 - 内部限流正文最大 64 KiB，远端 owner 调用超时 3 秒；
 - Provider 整体调用上限 300 秒；

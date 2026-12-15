@@ -138,7 +138,7 @@ std::expected<mem::IoBufChain, LlmBodyError> ParsedLlmBody::rewrite(std::string_
         if (!output.append(punctuation.retain_slice(start, syntax.size() - start))) {
             return std::unexpected(LlmBodyError{.code = LlmBodyErrorCode::OutOfMemory});
         }
-        if (output.readable_bytes() > 4 * 1024 * 1024 + 4096) {
+        if (output.readable_bytes() > kMaxRewrittenLlmRequestBodyBytes) {
             return std::unexpected(LlmBodyError{.code = LlmBodyErrorCode::InvalidReplacement});
         }
         output.mark_complete();

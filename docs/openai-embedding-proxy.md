@@ -16,7 +16,7 @@ metrics and audit events use `openai-embedding`.
 - The gateway validates structure; the Provider validates tokenizer vocabulary,
   model capabilities and exact token limits. `user` never replaces the BT1 identity.
 - Only `model` is rewritten. Other request fields retain their original JSON bytes.
-  Unknown extensions pass through. Request size is limited to 4 MiB, root fields
+  Unknown extensions pass through. Request size is limited to 16 MiB, root fields
   to 4096, and extension nesting to 64 containers.
 - Responses are buffered up to 32 MiB. The gateway scans vectors without building
   a DOM or vector arrays, verifies item count, unique in-range indexes, encoding,

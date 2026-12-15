@@ -50,6 +50,30 @@ TEST(ResponsesProtocolTest, RewritesEveryStateFieldAndRetriesFromOriginalSlices)
         EXPECT_FALSE(body->rewrite(std::string(513, 'x'), false));
     });
 }
+TEST(ResponsesProtocolTest, RewritesBodyAtTheInboundLimit) {
+    // The output cap must track the inbound limit: otherwise the entry accepts a
+    // body that the first Provider attempt then fails to rewrite.
+    test::run_in_loop([&] {
+        const std::size_t content_bytes =
+                kMaxLlmRequestBodyBytes - std::strlen(R"({"model":"logical","input":")") - std::strlen(R"("})");
+        std::string text(R"({"model":"logical","input":")");
+        text.append(content_bytes, 'x');
+        text.append(R"("})");
+        ASSERT_EQ(text.size(), kMaxLlmRequestBodyBytes);
+        fiber::mem::BufPool pool;
+        auto body = ParsedLlmBody::parse(LlmWireProtocol::OpenAiResponses, buffer(text), pool);
+        ASSERT_TRUE(body) << body.error().message;
+
+        auto rewritten = body->rewrite("upstream", false);
+
+        ASSERT_TRUE(rewritten) << rewritten.error().message;
+        std::string expected(R"({"model":"upstream","input":")");
+        expected.append(content_bytes, 'x');
+        expected.append(R"(","store":false,"background":false})");
+        EXPECT_EQ(flatten(*rewritten), expected);
+        EXPECT_LE(expected.size(), kMaxRewrittenLlmRequestBodyBytes);
+    });
+}
 TEST(ResponsesProtocolTest, RejectsAmbiguousOrStateOnlyRequests) {
     for (std::string_view text:
          {R"({"model":"m"})", R"({"model":"m","input":null})", R"({"model":"","input":"x"})",

@@ -18,6 +18,15 @@
 
 namespace fiber::ai_server {
 
+// Largest request body accepted on every LLM entry path. A Content-Length above
+// it is rejected before any body byte is read; a chunked body is rejected while
+// accumulating.
+inline constexpr std::size_t kMaxLlmRequestBodyBytes = 16 * 1024 * 1024;
+// The Responses rewrite rebuilds the root object, so its output can exceed the
+// inbound body only by one encoded upstream model name (512 raw bytes at most)
+// and the fixed policy members; 4 KiB covers both.
+inline constexpr std::size_t kMaxRewrittenLlmRequestBodyBytes = kMaxLlmRequestBodyBytes + 4096;
+
 enum class LlmBodyErrorCode : std::uint8_t {
     InvalidJson,
     ExpectedObject,

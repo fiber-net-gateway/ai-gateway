@@ -56,7 +56,6 @@ namespace {
 DEFINE_LOGGER(LOG_LLM, kAiServerLlmLogger);
 DEFINE_LOGGER(LOG_LLM_AUDIT, kAiServerAuditLogger);
 
-constexpr std::size_t kMaxRequestBodyBytes = 4 * 1024 * 1024;
 constexpr std::size_t kMaxProviderErrorBytes = 4 * 1024 * 1024;
 constexpr std::size_t kMaxProviderResponseBytes = 32 * 1024 * 1024;
 constexpr std::size_t kBodyChunkBytes = 64 * 1024;
@@ -1714,7 +1713,7 @@ bool append_chain(mem::IoBuf &buffer, mem::IoBufChain &chain, std::size_t maximu
 async::Task<std::expected<mem::IoBuf, ReadRequestBodyFailure>>
 read_request_body(http::HttpExchange &exchange) noexcept {
     const http::HttpBodySpec body_spec = exchange.request_body_spec();
-    if (body_spec.is_content_length() && body_spec.content_length() > kMaxRequestBodyBytes) {
+    if (body_spec.is_content_length() && body_spec.content_length() > kMaxLlmRequestBodyBytes) {
         co_return std::unexpected(ReadRequestBodyFailure{
                 .code = ReadRequestBodyError::TooLarge,
                 .io_error = common::IoErr::MessageTooLarge,
@@ -1734,7 +1733,7 @@ read_request_body(http::HttpExchange &exchange) noexcept {
 
     for (;;) {
         const std::size_t current = body ? body.readable() : 0;
-        const std::size_t remaining = current <= kMaxRequestBodyBytes ? kMaxRequestBodyBytes - current : 0;
+        const std::size_t remaining = current <= kMaxLlmRequestBodyBytes ? kMaxLlmRequestBodyBytes - current : 0;
         auto chunk = co_await exchange.read_body(std::min<std::size_t>(kBodyChunkBytes, remaining + 1));
         if (!chunk) {
             co_return std::unexpected(ReadRequestBodyFailure{
@@ -1750,7 +1749,7 @@ read_request_body(http::HttpExchange &exchange) noexcept {
                     .io_error = common::IoErr::MessageTooLarge,
             });
         }
-        if (!append_chain(body, *chunk, kMaxRequestBodyBytes)) {
+        if (!append_chain(body, *chunk, kMaxLlmRequestBodyBytes)) {
             co_return std::unexpected(ReadRequestBodyFailure{
                     .code = ReadRequestBodyError::OutOfMemory,
                     .io_error = common::IoErr::NoMem,
