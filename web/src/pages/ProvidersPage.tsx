@@ -1,6 +1,7 @@
 import { ArrowLeft, Cloud, Edit3, Plus, Save, Server, Trash2 } from 'lucide-react'
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 
+import { api, type User } from '../api/client'
 import {
   modelMarketplaceApi,
   type ProviderDetail,
@@ -9,7 +10,12 @@ import {
 } from '../api/model-marketplace'
 import { ProtocolEditor } from '../components/model-marketplace/ProtocolEditor'
 import { TokenPoolEditor, existingTokenRow } from '../components/model-marketplace/TokenPoolEditor'
-import type { ProtocolDraft, TokenDraftRow } from '../components/model-marketplace/types'
+import { VipKeyEditor, existingVipKeyRow } from '../components/model-marketplace/VipKeyEditor'
+import type {
+  ProtocolDraft,
+  TokenDraftRow,
+  VipKeyDraftRow,
+} from '../components/model-marketplace/types'
 import { modelProtocols } from '../data/model-protocols'
 import { confirmLocalized, formatDateTime } from '../i18n'
 
@@ -20,6 +26,7 @@ interface ProviderEditorState {
   protocols: ProtocolDraft[]
   authenticationMode: 'BEARER_TOKEN_POOL' | 'NO_CREDENTIALS'
   tokens: TokenDraftRow[]
+  vipKeys: VipKeyDraftRow[]
   referencedModelCount: number
 }
 
@@ -35,6 +42,7 @@ function emptyEditor(): ProviderEditorState {
     })),
     authenticationMode: 'BEARER_TOKEN_POOL',
     tokens: [],
+    vipKeys: [],
     referencedModelCount: 0,
   }
 }
@@ -55,8 +63,41 @@ function editorFromDetail(provider: ProviderDetail): ProviderEditorState {
     }),
     authenticationMode: provider.tokens.length ? 'BEARER_TOKEN_POOL' : 'NO_CREDENTIALS',
     tokens: provider.tokens.map((token) => existingTokenRow(token.id, token.name)),
+    vipKeys: (provider.vipKeys ?? []).map((entry) =>
+      existingVipKeyRow(entry.userId, entry.username, entry.tokenNames),
+    ),
     referencedModelCount: provider.referencedModelCount,
   }
+}
+
+function syncVipKeysWithTokens(
+  previousTokens: TokenDraftRow[],
+  nextTokens: TokenDraftRow[],
+  vipKeys: VipKeyDraftRow[],
+): VipKeyDraftRow[] {
+  const renamed = new Map<string, string>()
+  for (const prev of previousTokens) {
+    if (prev.kind !== 'new' || !prev.name) continue
+    const next = nextTokens.find((candidate) => candidate.key === prev.key)
+    if (next && next.name !== prev.name) {
+      renamed.set(prev.name, next.name)
+    }
+  }
+  const activeNames = new Set(
+    nextTokens
+      .filter((token) => token.action !== 'delete' && token.name.trim().length > 0)
+      .map((token) => token.name),
+  )
+  return vipKeys.map((row) => ({
+    ...row,
+    tokenNames: [
+      ...new Set(
+        row.tokenNames
+          .map((name) => renamed.get(name) ?? name)
+          .filter((name) => activeNames.has(name)),
+      ),
+    ],
+  }))
 }
 
 function mutationFromEditor(editor: ProviderEditorState): ProviderMutation {
@@ -100,6 +141,13 @@ function mutationFromEditor(editor: ProviderEditorState): ProviderMutation {
       ),
       confirmUnauthenticated: editor.authenticationMode === 'NO_CREDENTIALS' || undefined,
     },
+    vipKeys:
+      editor.authenticationMode === 'NO_CREDENTIALS'
+        ? []
+        : editor.vipKeys.map((row) => ({
+            userId: row.userId,
+            tokenNames: [...row.tokenNames],
+          })),
   }
 }
 
@@ -113,11 +161,35 @@ export function ProvidersPage({
   onNotice: (message: string) => void
 }) {
   const [providers, setProviders] = useState<ProviderSummary[]>([])
+  const [users, setUsers] = useState<User[]>([])
   const [draftId, setDraftId] = useState('')
   const [etag, setEtag] = useState('')
   const [editor, setEditor] = useState<ProviderEditorState | null>(null)
   const [loading, setLoading] = useState(true)
   const [busy, setBusy] = useState(false)
+
+  const loadUsers = useCallback(async () => {
+    try {
+      const result = await api.users('')
+      setUsers(result.items)
+    } catch {
+      // Non-blocking: VIP user dropdown falls back to existing bound entries if user list fails.
+    }
+  }, [])
+
+  const vipOwnerByTokenName = useMemo(() => {
+    const map = new Map<string, string>()
+    if (!editor) return map
+    const userById = new Map(users.map((user) => [user.id, user.username]))
+    for (const row of editor.vipKeys) {
+      const label = userById.get(row.userId) ?? row.username
+      if (!label) continue
+      for (const tokenName of row.tokenNames) {
+        map.set(tokenName, label)
+      }
+    }
+    return map
+  }, [editor, users])
 
   const load = useCallback(async () => {
     setLoading(true)
@@ -140,7 +212,10 @@ export function ProvidersPage({
   const openProvider = async (providerId: string) => {
     setBusy(true)
     try {
-      const result = await modelMarketplaceApi.providerDetail(environmentId, providerId)
+      const [result] = await Promise.all([
+        modelMarketplaceApi.providerDetail(environmentId, providerId),
+        loadUsers(),
+      ])
       setEditor(editorFromDetail(result.data))
       setDraftId(result.data.draft.id)
       setEtag(result.etag ?? '')
@@ -164,9 +239,16 @@ export function ProvidersPage({
     const mutation = mutationFromEditor(editor)
     if (
       editor.authenticationMode === 'BEARER_TOKEN_POOL' &&
-      !mutation.authentication.tokens.length
+      !mutation.authentication.tokens.some((token) => token.secretAction !== 'delete')
     ) {
       onError('Bearer Token 池至少需要一个 Token')
+      return
+    }
+    if (
+      editor.authenticationMode === 'BEARER_TOKEN_POOL' &&
+      editor.vipKeys.some((row) => !row.userId || row.tokenNames.length === 0)
+    ) {
+      onError('每条 VIP 独享 Key 规则都需要选择用户并至少分配一个 Token')
       return
     }
     if (
@@ -290,6 +372,7 @@ export function ProvidersPage({
                     authenticationMode: event.target.checked
                       ? 'NO_CREDENTIALS'
                       : 'BEARER_TOKEN_POOL',
+                    vipKeys: event.target.checked ? [] : editor.vipKeys,
                   })
                 }
               />
@@ -300,10 +383,25 @@ export function ProvidersPage({
             {editor.authenticationMode === 'NO_CREDENTIALS' ? (
               <p className="editor-empty">保存后当前草稿不会为此 Provider 输出 Token。</p>
             ) : (
-              <TokenPoolEditor
-                rows={editor.tokens}
-                onChange={(tokens) => setEditor({ ...editor, tokens })}
-              />
+              <>
+                <TokenPoolEditor
+                  rows={editor.tokens}
+                  vipOwnerByTokenName={vipOwnerByTokenName}
+                  onChange={(tokens) =>
+                    setEditor({
+                      ...editor,
+                      tokens,
+                      vipKeys: syncVipKeysWithTokens(editor.tokens, tokens, editor.vipKeys),
+                    })
+                  }
+                />
+                <VipKeyEditor
+                  rows={editor.vipKeys}
+                  tokens={editor.tokens}
+                  users={users}
+                  onChange={(vipKeys) => setEditor({ ...editor, vipKeys })}
+                />
+              </>
             )}
           </div>
         </section>
@@ -336,7 +434,14 @@ export function ProvidersPage({
           <h1>Provider 管理</h1>
           <p>独立维护 ai-server Provider；模型只通过稳定标识引用这里的配置。</p>
         </div>
-        <button className="primary-button" type="button" onClick={() => setEditor(emptyEditor())}>
+        <button
+          className="primary-button"
+          type="button"
+          onClick={() => {
+            void loadUsers()
+            setEditor(emptyEditor())
+          }}
+        >
           <Plus size={16} /> 新增 Provider
         </button>
       </header>
@@ -377,7 +482,11 @@ export function ProvidersPage({
                 </div>
                 <div>
                   <dt>Token</dt>
-                  <dd>{provider.tokens.length} 个</dd>
+                  <dd>
+                    {provider.vipTokenCount > 0
+                      ? `共 ${provider.tokens.length} 个（共享 ${provider.sharedTokenCount} / VIP ${provider.vipTokenCount}）`
+                      : `${provider.tokens.length} 个`}
+                  </dd>
                 </div>
                 <div>
                   <dt>引用模型</dt>

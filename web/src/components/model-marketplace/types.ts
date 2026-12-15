@@ -19,3 +19,10 @@ export interface ProtocolDraft {
   path: string
   upstreamModelName: string
 }
+
+export interface VipKeyDraftRow {
+  key: number
+  userId: string
+  username?: string
+  tokenNames: string[]
+}

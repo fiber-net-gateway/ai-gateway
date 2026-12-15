@@ -682,6 +682,23 @@ const englishMessages: Record<string, string> = {
   'ai-server 当前不支持单 Token 撤销，该 Token 到期前仍可能有效':
     'ai-server does not currently support per-token revocation; this token may remain valid until it expires',
   'Token 交付内容已失效': 'The token delivery payload has expired',
+  共享池: 'Shared pool',
+  'VIP 独享 Key 分配': 'VIP exclusive key allocation',
+  '已分配给 VIP 用户的 Token 将从普通用户共享池移除；VIP 独享 Key 不可用时不会降级到共享池。':
+    'Tokens assigned to VIP users are removed from the shared pool; when unavailable, VIP requests never fall back to the shared pool.',
+  '新增 VIP 用户': 'Add VIP user',
+  '当前所有上游 Token 均已分配给 VIP 用户，普通用户请求不会路由到此 Provider（共享池为 0）。':
+    'All upstream tokens are currently assigned to VIP users. Normal user requests will not route to this Provider (shared pool is 0).',
+  '尚未配置 VIP 独享 Key；当前所有有效 Token 均供普通用户共享使用。':
+    'No VIP exclusive keys configured; all active tokens are shared by normal users.',
+  'VIP 用户（authed-user）': 'VIP user (authed-user)',
+  '请选择控制台用户…': 'Select a console user…',
+  '分配独享上游 Token': 'Assign exclusive upstream tokens',
+  '请先在上方 Bearer Token 池添加并命名上游 Token。':
+    'Add and name upstream tokens in the Bearer Token pool above first.',
+  '每条 VIP 独享 Key 规则都需要选择用户并至少分配一个 Token':
+    'Each VIP exclusive key rule requires selecting a user and assigning at least one token',
+  移除: 'Remove',
 }
 
 const dynamicMessages: Array<[RegExp, (...values: string[]) => string]> = [

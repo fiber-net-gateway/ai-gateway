@@ -356,7 +356,14 @@ export function ModelDetailPage({
               <ul>
                 {provider.tokens.map((token) => (
                   <li key={token.id}>
-                    <span>{token.name}</span>
+                    <span className="token-name-heading">
+                      <span>{token.name}</span>
+                      <span
+                        className={`token-pool-badge ${token.vipOwner ? 'is-vip' : 'is-shared'}`}
+                      >
+                        {token.vipOwner ? `VIP · @${token.vipOwner.username}` : '共享池'}
+                      </span>
+                    </span>
                     <code>••••••{token.fingerprintSuffix}</code>
                   </li>
                 ))}

@@ -114,6 +114,14 @@ export interface ProviderTokenSafeView {
   configured: true
   fingerprintSuffix: string
   updatedAt: string
+  vipOwner: { userId: string; username: string } | null
+}
+
+export interface ProviderVipKeySafeView {
+  userId: string
+  username: string
+  tokenIds: string[]
+  tokenNames: string[]
 }
 
 export interface ProviderView {
@@ -127,6 +135,9 @@ export interface ProviderView {
     upstreamModelName: string
   }>
   tokens: ProviderTokenSafeView[]
+  vipKeys: ProviderVipKeySafeView[]
+  sharedTokenCount: number
+  vipTokenCount: number
 }
 
 export interface ModelProviderView extends ProviderView {
@@ -207,6 +218,7 @@ export interface ProviderMutation {
     tokens: TokenMutation[]
     confirmUnauthenticated?: boolean
   }
+  vipKeys?: Array<{ userId: string; tokenNames: string[] }>
   confirmProviderImpact?: boolean
 }
 
