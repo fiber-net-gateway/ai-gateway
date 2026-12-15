@@ -994,4 +994,58 @@ TEST(LlmProxyIntegrationTest, AuditGenerationFailureDoesNotChangeTheResponse) {
     EXPECT_NE(metrics->find("ai_server_audit_generation_failures_total 1"), std::string::npos);
 }
 
+TEST(LlmProxyIntegrationTest, VipKeyIsolatesUpstreamBearerAndDoesNotFallbackToSharedPool) {
+    FixtureHarness fixture({
+            MockReply{
+                    .status = 200,
+                    .body = R"({"id":"vip-ok","choices":[{"message":{"role":"assistant","content":"vip"}}]})",
+            },
+            MockReply{
+                    .status = 200,
+                    .body = R"({"id":"shared-ok","choices":[{"message":{"role":"assistant","content":"shared"}}]})",
+            },
+            MockReply{
+                    .status = 429,
+                    .body = R"({"error":{"code":"rate_limit_exceeded","message":"vip limited"}})",
+                    .retry_after = "60",
+            },
+    });
+    ASSERT_TRUE(fixture.valid());
+    const std::string vip_token = issue_token("vip-alice");
+    const std::string normal_token = issue_token("bob");
+    ASSERT_FALSE(vip_token.empty());
+    ASSERT_FALSE(normal_token.empty());
+
+    const RawHttpResponse vip_ok = post_json(fixture.entry_port(), vip_token,
+                                             R"({"model":"vip-logical","messages":[{"role":"user","content":"hi"}]})");
+    const RawHttpResponse normal_ok =
+            post_json(fixture.entry_port(), normal_token,
+                      R"({"model":"vip-logical","messages":[{"role":"user","content":"hi"}]})");
+    const RawHttpResponse vip_limited = post_json(
+            fixture.entry_port(), vip_token, R"({"model":"vip-logical","messages":[{"role":"user","content":"hi"}]})");
+    const RawHttpResponse vip_cooling = post_json(
+            fixture.entry_port(), vip_token, R"({"model":"vip-logical","messages":[{"role":"user","content":"hi"}]})");
+
+    EXPECT_EQ(vip_ok.status, 200);
+    EXPECT_EQ(normal_ok.status, 200);
+    EXPECT_EQ(vip_limited.status, 429);
+    EXPECT_EQ(vip_cooling.status, 503);
+    EXPECT_NE(vip_cooling.body.find("provider_token_unavailable"), std::string::npos);
+
+    const auto observed = fixture.observed();
+    ASSERT_EQ(observed.size(), 3u);
+    EXPECT_EQ(observed[0].authorization, "Bearer secret-vip-alice-key");
+    EXPECT_EQ(observed[1].authorization, "Bearer secret-shared-key");
+    EXPECT_EQ(observed[2].authorization, "Bearer secret-vip-alice-key");
+
+    ASSERT_TRUE(fixture.wait_for_audit_records(4));
+    const std::string audit = fixture.audit_contents();
+    EXPECT_NE(audit.find(R"(\"token_name\":\"vip-alice-key\")"), std::string::npos);
+    EXPECT_NE(audit.find(R"(\"vip_token\":true)"), std::string::npos);
+    EXPECT_NE(audit.find(R"(\"token_name\":\"shared-key\")"), std::string::npos);
+    EXPECT_NE(audit.find(R"(\"vip_token\":false)"), std::string::npos);
+    EXPECT_EQ(audit.find("secret-vip-alice-key"), std::string::npos);
+    EXPECT_EQ(audit.find("secret-shared-key"), std::string::npos);
+}
+
 } // namespace

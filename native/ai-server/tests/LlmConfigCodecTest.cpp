@@ -194,4 +194,102 @@ TEST(LlmConfigCodecTest, ParsesAndValidatesModelConcurrencyLimit) {
     EXPECT_EQ(missing.error().field, "data[0].concurrency-limit.max-concurrency-per-user");
 }
 
+TEST(LlmConfigCodecTest, ParsesAndValidatesProviderVipKeys) {
+    constexpr std::string_view input = R"({
+        "version": 5,
+        "data": {
+            "provider": "openai",
+            "baseurl": "https://api.example.test",
+            "api-tokens": [
+                {"name": "shared-1", "token": "sk-shared-1"}
+            ],
+            "vip-key": [
+                {
+                    "authed-user": "bob",
+                    "api-tokens": [
+                        {"name": "vip-bob-1", "token": "sk-shared-1"}
+                    ]
+                },
+                {
+                    "authedUser": "alice",
+                    "apiTokens": [
+                        {"name": "vip-alice-1", "token": "sk-vip-a1"},
+                        {"name": "vip-alice-2", "token": "sk-vip-a2"}
+                    ]
+                }
+            ],
+            "protocol": [{
+                "type": "openai-chat-completions",
+                "path": "/v1/chat/completions",
+                "model": "gpt-test"
+            }]
+        }
+    })";
+
+    auto parsed = parse_provider_config(input, "vip-md5", "openai");
+    ASSERT_TRUE(parsed) << parsed.error().message;
+    EXPECT_TRUE(parsed->has_any_tokens());
+    ASSERT_EQ(parsed->api_tokens.size(), 1u);
+    ASSERT_EQ(parsed->vip_keys.size(), 2u);
+    EXPECT_EQ(parsed->vip_keys[0].authed_user, "alice");
+    ASSERT_EQ(parsed->vip_keys[0].api_tokens.size(), 2u);
+    EXPECT_EQ(parsed->vip_keys[1].authed_user, "bob");
+    ASSERT_EQ(parsed->vip_keys[1].api_tokens.size(), 1u);
+
+    const auto alice_pool = parsed->resolve_token_pool("alice");
+    EXPECT_TRUE(alice_pool.is_vip);
+    ASSERT_EQ(alice_pool.tokens.size(), 2u);
+    EXPECT_EQ(alice_pool.tokens[0].name, "vip-alice-1");
+
+    const auto other_pool = parsed->resolve_token_pool("charlie");
+    EXPECT_FALSE(other_pool.is_vip);
+    ASSERT_EQ(other_pool.tokens.size(), 1u);
+    EXPECT_EQ(other_pool.tokens[0].name, "shared-1");
+
+    // Alias vipKey + VIP-only provider (empty shared api-tokens)
+    auto vip_only = parse_provider_config(
+            R"({"data":{"provider":"openai","baseurl":"https://api.example.test","api-tokens":[],"vipKey":[{"authed-user":"alice","api-tokens":[{"name":"vip-1","token":"sk-1"}]}],"protocol":[{"type":"openai-chat-completions","path":"/v1/chat/completions","model":"gpt"}]}})",
+            "vip-only-md5", "openai");
+    ASSERT_TRUE(vip_only) << vip_only.error().message;
+    EXPECT_TRUE(vip_only->has_any_tokens());
+    EXPECT_TRUE(vip_only->api_tokens.empty());
+    EXPECT_FALSE(vip_only->resolve_token_pool("bob").is_vip);
+    EXPECT_TRUE(vip_only->resolve_token_pool("bob").tokens.empty());
+
+    // Duplicate authed-user rejected
+    auto dup_user = parse_provider_config(
+            R"({"data":{"provider":"openai","baseurl":"https://api.example.test","vip-key":[{"authed-user":"alice","api-tokens":[{"name":"k1","token":"t1"}]},{"authed-user":"alice","api-tokens":[{"name":"k2","token":"t2"}]}],"protocol":[{"type":"openai-chat-completions","path":"/v1/chat/completions","model":"gpt"}]}})",
+            "dup-user", "openai");
+    ASSERT_FALSE(dup_user);
+    EXPECT_EQ(dup_user.error().code, LlmConfigErrorCode::DuplicateValue);
+    EXPECT_EQ(dup_user.error().field, "data.vip-key[1].authed-user");
+
+    // Empty api-tokens under vip-key rejected
+    auto empty_tokens = parse_provider_config(
+            R"({"data":{"provider":"openai","baseurl":"https://api.example.test","vip-key":[{"authed-user":"alice","api-tokens":[]}],"protocol":[{"type":"openai-chat-completions","path":"/v1/chat/completions","model":"gpt"}]}})",
+            "empty-tokens", "openai");
+    ASSERT_FALSE(empty_tokens);
+    EXPECT_EQ(empty_tokens.error().code, LlmConfigErrorCode::InvalidField);
+    EXPECT_EQ(empty_tokens.error().field, "data.vip-key[0].api-tokens");
+
+    // Cross-pool duplicate token name rejected
+    auto dup_token_name = parse_provider_config(
+            R"({"data":{"provider":"openai","baseurl":"https://api.example.test","api-tokens":[{"name":"shared-1","token":"t1"}],"vip-key":[{"authed-user":"alice","api-tokens":[{"name":"shared-1","token":"t2"}]}],"protocol":[{"type":"openai-chat-completions","path":"/v1/chat/completions","model":"gpt"}]}})",
+            "dup-name", "openai");
+    ASSERT_FALSE(dup_token_name);
+    EXPECT_EQ(dup_token_name.error().code, LlmConfigErrorCode::DuplicateValue);
+    EXPECT_EQ(dup_token_name.error().field, "data.vip-key[0].api-tokens[0].name");
+
+    // Overlong authed-user rejected
+    const std::string long_user(65, 'a');
+    auto overlong = parse_provider_config(
+            R"({"data":{"provider":"openai","baseurl":"https://api.example.test","vip-key":[{"authed-user":")" +
+                    long_user +
+                    R"(","api-tokens":[{"name":"k1","token":"t1"}]}],"protocol":[{"type":"openai-chat-completions","path":"/v1/chat/completions","model":"gpt"}]}})",
+            "long-user", "openai");
+    ASSERT_FALSE(overlong);
+    EXPECT_EQ(overlong.error().code, LlmConfigErrorCode::InvalidField);
+    EXPECT_EQ(overlong.error().field, "data.vip-key[0].authed-user");
+}
+
 } // namespace

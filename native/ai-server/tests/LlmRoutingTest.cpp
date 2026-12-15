@@ -274,4 +274,124 @@ TEST(LlmRoutingTest, ParsesProviderAddressAndServiceEndpointsStrictly) {
     EXPECT_FALSE(fiber::ai_server::parse_provider_endpoint("service://name/path"));
 }
 
+TEST(LlmRoutingTest, IsolatesVipTokensAndFailsOverAcrossProvidersWithoutSharedFallback) {
+    const ProviderRuntimeState::TimePoint now{100s};
+    ProviderRuntimeRegistry runtime;
+
+    auto primary = make_provider("provider-a", {ProviderProtocolType::OpenAiChatCompletions}, {"shared-1", "shared-2"});
+    auto mutable_primary = std::const_pointer_cast<ProviderConfigSnapshot>(primary->config);
+    mutable_primary->vip_keys.push_back(fiber::ai_server::ProviderVipKey{
+            .authed_user = "alice",
+            .api_tokens =
+                    {
+                            ProviderApiToken{.name = "vip-alice-1", .token = "secret-vip-1"},
+                            ProviderApiToken{.name = "vip-alice-2", .token = "secret-vip-2"},
+                    },
+    });
+    auto secondary = make_provider("provider-b", {ProviderProtocolType::OpenAiChatCompletions}, {"p2-shared"});
+
+    // Single-provider route: VIP user only gets VIP keys; normal user only gets shared keys.
+    CompiledModelRoute single_route{.model_name = "chat", .providers = {primary}};
+    const AuthorizedModel single_model{.model_name = "chat", .route = &single_route};
+    {
+        BufPool pool;
+        auto alice_plan = fiber::ai_server::resolve_execution_plan(single_model, LlmWireProtocol::OpenAiChatCompletions,
+                                                                   route_key("k"), runtime, now, pool, "alice");
+        ASSERT_TRUE(alice_plan) << alice_plan.error().message;
+        ASSERT_EQ(alice_plan->attempts.size(), 2u);
+        for (std::size_t i = 0; i < alice_plan->attempts.size(); ++i) {
+            ASSERT_NE(alice_plan->attempts[i].api_token, nullptr);
+            EXPECT_TRUE(alice_plan->attempts[i].vip_token);
+            EXPECT_TRUE(alice_plan->attempts[i].api_token->name.starts_with("vip-alice-"));
+        }
+    }
+    {
+        BufPool pool;
+        auto bob_plan = fiber::ai_server::resolve_execution_plan(single_model, LlmWireProtocol::OpenAiChatCompletions,
+                                                                 route_key("k"), runtime, now, pool, "bob");
+        ASSERT_TRUE(bob_plan) << bob_plan.error().message;
+        ASSERT_EQ(bob_plan->attempts.size(), 2u);
+        for (std::size_t i = 0; i < bob_plan->attempts.size(); ++i) {
+            ASSERT_NE(bob_plan->attempts[i].api_token, nullptr);
+            EXPECT_FALSE(bob_plan->attempts[i].vip_token);
+            EXPECT_TRUE(bob_plan->attempts[i].api_token->name.starts_with("shared-"));
+        }
+    }
+
+    // Cool down both VIP keys for alice: must NOT fall back to provider-a shared keys.
+    runtime.state_for("provider-a").mark_token_unavailable("vip-alice-1", now, 1min);
+    runtime.state_for("provider-a").mark_token_unavailable("vip-alice-2", now, 1min);
+    {
+        BufPool pool;
+        auto alice_err = fiber::ai_server::resolve_execution_plan(single_model, LlmWireProtocol::OpenAiChatCompletions,
+                                                                  route_key("k"), runtime, now, pool, "alice");
+        ASSERT_FALSE(alice_err);
+        EXPECT_EQ(alice_err.error().code, ExecutionPlanErrorCode::ProviderTokenUnavailable);
+    }
+    // Normal user is completely unaffected by alice's VIP cooldown.
+    {
+        BufPool pool;
+        auto bob_plan = fiber::ai_server::resolve_execution_plan(single_model, LlmWireProtocol::OpenAiChatCompletions,
+                                                                 route_key("k"), runtime, now, pool, "bob");
+        ASSERT_TRUE(bob_plan) << bob_plan.error().message;
+        ASSERT_EQ(bob_plan->attempts.size(), 2u);
+    }
+
+    // Multi-provider route: when provider-a VIP keys are unavailable, alice may fail over to provider-b.
+    CompiledModelRoute multi_route{.model_name = "chat", .providers = {primary, secondary}};
+    const AuthorizedModel multi_model{.model_name = "chat", .route = &multi_route};
+    {
+        BufPool pool;
+        auto alice_failover = fiber::ai_server::resolve_execution_plan(
+                multi_model, LlmWireProtocol::OpenAiChatCompletions, route_key("k"), runtime, now, pool, "alice");
+        ASSERT_TRUE(alice_failover) << alice_failover.error().message;
+        ASSERT_EQ(alice_failover->attempts.size(), 1u);
+        EXPECT_EQ(alice_failover->attempts[0].provider->name, "provider-b");
+        EXPECT_FALSE(alice_failover->attempts[0].vip_token);
+        ASSERT_NE(alice_failover->attempts[0].api_token, nullptr);
+        EXPECT_EQ(alice_failover->attempts[0].api_token->name, "p2-shared");
+    }
+
+    // Reconcile retains cooldown state for both shared and VIP tokens.
+    runtime.state_for("provider-a").mark_token_unavailable("shared-1", now, 1min);
+    runtime.state_for("provider-a").mark_token_unavailable("stale-token", now, 1min);
+    auto project = make_project(single_route, {primary});
+    runtime.reconcile(*project);
+    EXPECT_FALSE(runtime.state_for("provider-a").token_available("vip-alice-1", now + 10s));
+    EXPECT_FALSE(runtime.state_for("provider-a").token_available("shared-1", now + 10s));
+    EXPECT_TRUE(runtime.state_for("provider-a").token_available("stale-token", now + 10s));
+}
+
+TEST(LlmRoutingTest, VipOnlyProviderRejectsNonVipUserInsteadOfSendingUnauthenticatedRequest) {
+    const ProviderRuntimeState::TimePoint now{100s};
+    ProviderRuntimeRegistry runtime;
+
+    auto vip_only = make_provider("vip-only", {ProviderProtocolType::OpenAiChatCompletions}, {});
+    auto mutable_config = std::const_pointer_cast<ProviderConfigSnapshot>(vip_only->config);
+    mutable_config->vip_keys.push_back(fiber::ai_server::ProviderVipKey{
+            .authed_user = "alice",
+            .api_tokens = {ProviderApiToken{.name = "vip-only-1", .token = "secret-vip-only-1"}},
+    });
+    CompiledModelRoute route{.model_name = "chat", .providers = {vip_only}};
+    const AuthorizedModel model{.model_name = "chat", .route = &route};
+
+    {
+        BufPool pool;
+        auto alice_plan = fiber::ai_server::resolve_execution_plan(model, LlmWireProtocol::OpenAiChatCompletions,
+                                                                   route_key("k"), runtime, now, pool, "alice");
+        ASSERT_TRUE(alice_plan) << alice_plan.error().message;
+        ASSERT_EQ(alice_plan->attempts.size(), 1u);
+        ASSERT_NE(alice_plan->attempts[0].api_token, nullptr);
+        EXPECT_TRUE(alice_plan->attempts[0].vip_token);
+        EXPECT_EQ(alice_plan->attempts[0].api_token->name, "vip-only-1");
+    }
+    {
+        BufPool pool;
+        auto bob_err = fiber::ai_server::resolve_execution_plan(model, LlmWireProtocol::OpenAiChatCompletions,
+                                                                route_key("k"), runtime, now, pool, "bob");
+        ASSERT_FALSE(bob_err);
+        EXPECT_EQ(bob_err.error().code, ExecutionPlanErrorCode::ProviderTokenUnavailable);
+    }
+}
+
 } // namespace

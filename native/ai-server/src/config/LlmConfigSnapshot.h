@@ -8,6 +8,7 @@
 #include <cstdint>
 #include <memory>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -61,6 +62,16 @@ struct ProviderApiToken {
     std::string token;
 };
 
+struct ProviderVipKey {
+    std::string authed_user;
+    std::vector<ProviderApiToken> api_tokens;
+};
+
+struct ProviderTokenPoolView {
+    std::span<const ProviderApiToken> tokens;
+    bool is_vip = false;
+};
+
 struct ProviderProtocol {
     ProviderProtocolType type = ProviderProtocolType::OpenAiChatCompletions;
     std::string path;
@@ -72,8 +83,11 @@ struct ProviderConfigSnapshot {
     std::string name;
     std::string base_url;
     std::vector<ProviderApiToken> api_tokens;
+    std::vector<ProviderVipKey> vip_keys;
     std::vector<ProviderProtocol> protocols;
 
+    [[nodiscard]] bool has_any_tokens() const noexcept { return !api_tokens.empty() || !vip_keys.empty(); }
+    [[nodiscard]] ProviderTokenPoolView resolve_token_pool(std::string_view username) const noexcept;
     [[nodiscard]] const ProviderProtocol *find_protocol(ProviderProtocolType type) const noexcept;
 };
 

@@ -17,6 +17,24 @@ bool UserGroupSnapshot::contains(std::string_view user) const noexcept {
                               [](const auto &left, const auto &right) { return std::string_view(left) < right; });
 }
 
+ProviderTokenPoolView ProviderConfigSnapshot::resolve_token_pool(std::string_view username) const noexcept {
+    if (!vip_keys.empty() && !username.empty()) {
+        const auto it = std::lower_bound(
+                vip_keys.begin(), vip_keys.end(), username,
+                [](const ProviderVipKey &entry, std::string_view user) { return entry.authed_user < user; });
+        if (it != vip_keys.end() && it->authed_user == username) {
+            return ProviderTokenPoolView{
+                    .tokens = it->api_tokens,
+                    .is_vip = true,
+            };
+        }
+    }
+    return ProviderTokenPoolView{
+            .tokens = api_tokens,
+            .is_vip = false,
+    };
+}
+
 const ProviderProtocol *ProviderConfigSnapshot::find_protocol(ProviderProtocolType type) const noexcept {
     for (const ProviderProtocol &protocol: protocols) {
         if (protocol.type == type) {

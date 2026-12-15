@@ -729,6 +729,7 @@ struct ProviderAttemptAudit {
     std::int32_t provider_config_version = 0;
     int status = 0;
     bool fallback = false;
+    bool vip_token = false;
     bool retryable = false;
     bool retry_performed = false;
     bool response_started = false;
@@ -1036,6 +1037,7 @@ public:
                 record.status = observation.status;
                 record.latency_us = std::max<std::int64_t>(duration.count(), 0);
                 record.fallback = attempt.fallback;
+                record.vip_token = attempt.vip_token;
                 record.retryable = retryable;
                 record.retry_performed = observation.retry.retry_performed;
                 record.response_started = observation.response_started;
@@ -1075,6 +1077,8 @@ public:
             }
             data.append(" fallback=");
             data.append(attempt.fallback ? "true" : "false");
+            data.append(" vip_token=");
+            data.append(attempt.vip_token ? "true" : "false");
             (void) cat_provider_transaction.add_data(data);
             const std::string_view upstream_error_name = provider_upstream_error_event_name(observation);
             if (!upstream_error_name.empty()) {
@@ -1110,6 +1114,7 @@ private:
             }
             json.field("provider_config_version", attempt.provider_config_version);
             json.field("fallback", attempt.fallback);
+            json.field("vip_token", attempt.vip_token);
             json.field("status", attempt.status);
             json.field("latency_us", attempt.latency_us);
             if (attempt.failure_phase.empty()) {
@@ -2661,7 +2666,8 @@ async::Task<void> LlmRequestHandler::handle(http::HttpExchange &exchange, LlmWir
     }
 
     auto plan = resolve_execution_plan(*authorized, protocol, *route_key, *provider_runtime_,
-                                       event::EventLoop::current().now(), exchange.pool());
+                                       event::EventLoop::current().now(), exchange.pool(),
+                                       authenticated->principal().username());
     if (!plan) {
         co_await send_error(exchange, cat_request, protocol, plan_error(protocol, plan.error()));
         co_return;

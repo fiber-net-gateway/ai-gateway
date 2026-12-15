@@ -53,15 +53,18 @@ bool service_ready(const ProjectProvider &provider) noexcept {
            (provider.service && provider.service->configured_instance_count() != 0);
 }
 
-std::size_t attempt_capacity(std::span<const std::shared_ptr<const ProjectProvider>> providers) noexcept {
+std::size_t attempt_capacity(std::span<const std::shared_ptr<const ProjectProvider>> providers,
+                             std::string_view username) noexcept {
     std::size_t capacity = 0;
     for (const auto &provider: providers) {
         if (!provider || !provider->config) {
             continue;
         }
-        const std::size_t count = std::max<std::size_t>(provider->config->api_tokens.size(), 1);
+        const std::size_t count = !provider->config->has_any_tokens()
+                                          ? std::size_t{1}
+                                          : provider->config->resolve_token_pool(username).tokens.size();
         if (count > std::numeric_limits<std::size_t>::max() - capacity) {
-            return 0;
+            return std::numeric_limits<std::size_t>::max();
         }
         capacity += count;
     }
@@ -92,16 +95,19 @@ std::uint64_t token_score(const ProviderRouteKey &route_key, std::string_view pr
 CandidateGroup build_candidates(std::span<const std::shared_ptr<const ProjectProvider>> providers,
                                 ProviderProtocolType protocol_type, const ProviderRouteKey &route_key,
                                 ProviderRuntimeRegistry &registry, ProviderRuntimeState::TimePoint now,
-                                mem::BufPool &pool) noexcept {
+                                mem::BufPool &pool, std::string_view username) noexcept {
     CandidateGroup group;
-    const std::size_t capacity = attempt_capacity(providers);
-    if (capacity == 0) {
-        return group;
-    }
-    group.attempts = pool.alloc<ScoredAttempt>(capacity);
-    if (!group.attempts) {
+    const std::size_t capacity = attempt_capacity(providers, username);
+    if (capacity == std::numeric_limits<std::size_t>::max()) {
         group.size = std::numeric_limits<std::size_t>::max();
         return group;
+    }
+    if (capacity > 0) {
+        group.attempts = pool.alloc<ScoredAttempt>(capacity);
+        if (!group.attempts) {
+            group.size = std::numeric_limits<std::size_t>::max();
+            return group;
+        }
     }
 
     for (const auto &provider_handle: providers) {
@@ -121,7 +127,7 @@ CandidateGroup build_candidates(std::span<const std::shared_ptr<const ProjectPro
         }
 
         const std::uint64_t provider_score = rendezvous_score(route_key, provider.name);
-        if (provider.config->api_tokens.empty()) {
+        if (!provider.config->has_any_tokens()) {
             group.attempts[group.size++] = ScoredAttempt{
                     .attempt =
                             ResolvedProviderAttempt{
@@ -134,8 +140,14 @@ CandidateGroup build_candidates(std::span<const std::shared_ptr<const ProjectPro
             continue;
         }
 
+        const ProviderTokenPoolView token_pool = provider.config->resolve_token_pool(username);
+        if (token_pool.tokens.empty()) {
+            group.token_unavailable = true;
+            continue;
+        }
+
         std::size_t available_tokens = 0;
-        for (const ProviderApiToken &token: provider.config->api_tokens) {
+        for (const ProviderApiToken &token: token_pool.tokens) {
             if (token.token.empty() || !runtime.token_available(token.name, now)) {
                 continue;
             }
@@ -146,6 +158,7 @@ CandidateGroup build_candidates(std::span<const std::shared_ptr<const ProjectPro
                                     .protocol = provider_protocol,
                                     .api_token = &token,
                                     .runtime = &runtime,
+                                    .vip_token = token_pool.is_vip,
                             },
                     .provider_score = provider_score,
                     .token_score = token_score(route_key, provider.name, token.name),
@@ -157,22 +170,27 @@ CandidateGroup build_candidates(std::span<const std::shared_ptr<const ProjectPro
         }
     }
 
-    std::sort(group.attempts, group.attempts + group.size, [](const ScoredAttempt &left, const ScoredAttempt &right) {
-        if (left.provider_score != right.provider_score) {
-            return left.provider_score > right.provider_score;
-        }
-        if (left.attempt.provider->name != right.attempt.provider->name) {
-            return left.attempt.provider->name < right.attempt.provider->name;
-        }
-        if (left.token_score != right.token_score) {
-            return left.token_score > right.token_score;
-        }
-        const std::string_view left_name =
-                left.attempt.api_token ? std::string_view(left.attempt.api_token->name) : std::string_view{};
-        const std::string_view right_name =
-                right.attempt.api_token ? std::string_view(right.attempt.api_token->name) : std::string_view{};
-        return left_name < right_name;
-    });
+    if (group.size > 1) {
+        std::sort(group.attempts, group.attempts + group.size,
+                  [](const ScoredAttempt &left, const ScoredAttempt &right) {
+                      if (left.provider_score != right.provider_score) {
+                          return left.provider_score > right.provider_score;
+                      }
+                      if (left.attempt.provider->name != right.attempt.provider->name) {
+                          return left.attempt.provider->name < right.attempt.provider->name;
+                      }
+                      if (left.token_score != right.token_score) {
+                          return left.token_score > right.token_score;
+                      }
+                      const std::string_view left_name = left.attempt.api_token
+                                                                 ? std::string_view(left.attempt.api_token->name)
+                                                                 : std::string_view{};
+                      const std::string_view right_name = right.attempt.api_token
+                                                                  ? std::string_view(right.attempt.api_token->name)
+                                                                  : std::string_view{};
+                      return left_name < right_name;
+                  });
+    }
     return group;
 }
 
@@ -200,7 +218,7 @@ std::uint64_t rendezvous_score(const ProviderRouteKey &route_key, std::string_vi
 std::expected<ResolvedExecutionPlan, ExecutionPlanError>
 resolve_execution_plan(const AuthorizedModel &model, LlmWireProtocol protocol, ProviderRouteKey route_key,
                        ProviderRuntimeRegistry &runtime_registry, ProviderRuntimeState::TimePoint now,
-                       mem::BufPool &pool) noexcept {
+                       mem::BufPool &pool, std::string_view username) noexcept {
     if (!model.route) {
         return std::unexpected(ExecutionPlanError{
                 .code = ExecutionPlanErrorCode::ProviderConfigUnavailable,
@@ -230,8 +248,8 @@ resolve_execution_plan(const AuthorizedModel &model, LlmWireProtocol protocol, P
                     ExecutionPlanError{.code = ExecutionPlanErrorCode::IncompatibleEmbeddingModels,
                                        .message = "embedding candidates must use the same upstream model"});
     }
-    CandidateGroup primary =
-            build_candidates(model.route->providers, provider_protocol, route_key, runtime_registry, now, pool);
+    CandidateGroup primary = build_candidates(model.route->providers, provider_protocol, route_key, runtime_registry,
+                                              now, pool, username);
     std::array<std::shared_ptr<const ProjectProvider>, 1> fallback_source;
     std::size_t fallback_count = 0;
     if (model.route->fallback_provider) {
@@ -239,7 +257,7 @@ resolve_execution_plan(const AuthorizedModel &model, LlmWireProtocol protocol, P
         fallback_count = 1;
     }
     CandidateGroup fallback = build_candidates(std::span(fallback_source.data(), fallback_count), provider_protocol,
-                                               route_key, runtime_registry, now, pool);
+                                               route_key, runtime_registry, now, pool, username);
     if (primary.size == std::numeric_limits<std::size_t>::max() ||
         fallback.size == std::numeric_limits<std::size_t>::max()) {
         return std::unexpected(ExecutionPlanError{

@@ -936,9 +936,41 @@ private:
                 .max_tokens_per_window = 1'000,
         };
 
-        std::vector<std::shared_ptr<const ProjectProvider>> providers{primary, fallback};
+        auto vip_config = std::make_shared<ProviderConfigSnapshot>();
+        vip_config->metadata.version = 13;
+        vip_config->name = "vip-provider";
+        vip_config->base_url = direct_base_url;
+        vip_config->api_tokens = {
+                {.name = "shared-key", .token = "secret-shared-key"},
+        };
+        vip_config->vip_keys = {
+                fiber::ai_server::ProviderVipKey{
+                        .authed_user = "vip-alice",
+                        .api_tokens =
+                                {
+                                        {.name = "vip-alice-key", .token = "secret-vip-alice-key"},
+                                },
+                },
+        };
+        vip_config->protocols.push_back(ProviderProtocol{
+                .type = ProviderProtocolType::OpenAiChatCompletions,
+                .path = "/provider/chat",
+                .model = "upstream-vip",
+        });
+        auto vip_provider = std::make_shared<ProjectProvider>();
+        vip_provider->name = "vip-provider";
+        vip_provider->config = std::move(vip_config);
+
+        CompiledModelRoute vip_route;
+        vip_route.model_name = "vip-logical";
+        vip_route.providers.push_back(vip_provider);
+        vip_route.load_balance.max_primary_attempts = 1;
+        vip_route.load_balance.fallback_enabled = false;
+
+        std::vector<std::shared_ptr<const ProjectProvider>> providers{primary, fallback, vip_provider};
         std::vector<CompiledModelRoute> routes;
         routes.push_back(std::move(route));
+        routes.push_back(std::move(vip_route));
         auto project =
                 std::make_shared<LlmProjectSnapshot>(ConfigMetadata{}, 1, std::move(providers), std::move(routes));
 
