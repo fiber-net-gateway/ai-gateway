@@ -5,6 +5,9 @@
 #if AI_SERVER_AUDIT_HTTP
 #include "audit/LlmAuditHttpSender.h"
 #endif
+#include "limit/ConcurrencyLimitCoordinator.h"
+#include "limit/ConcurrencyLimitRemoteClient.h"
+#include "limit/ConcurrencyLimitService.h"
 #include "limit/RateLimitShardRing.h"
 #include "limit/TokenRateLimitCoordinator.h"
 #include "limit/TokenRateLimitRemoteClient.h"
@@ -31,6 +34,7 @@
 #include "fiber/event/EventLoop.h"
 #include "fiber/event/EventLoopGroup.h"
 #include "fiber/http/Server.h"
+#include "fiber/http/StealableHttp1ConnectionPoolSet.h"
 #include "fiber/http/endpoint/Http1Endpoint.h"
 #include "fiber/log/LogConfig.h"
 #include "fiber/net/SocketAddress.h"
@@ -61,6 +65,10 @@ public:
     [[nodiscard]] async::Task<void> shutdown_and_wait();
     [[nodiscard]] int fd() const noexcept;
     [[nodiscard]] RateLimitShardRing &rate_limit_ring() noexcept { return rate_limit_ring_; }
+    [[nodiscard]] ConcurrencyLimitService &concurrency_limit_service() noexcept { return concurrency_limit_service_; }
+    [[nodiscard]] ConcurrencyLimitCoordinator &concurrency_limit_coordinator() noexcept {
+        return concurrency_limit_coordinator_;
+    }
 
 private:
     struct WorkerState {
@@ -94,10 +102,15 @@ private:
     std::atomic<bool> initial_install_failed_{false};
     bool config_workers_started_ = false;
     bool config_workers_stopping_ = false;
+    bool http1_pool_initialized_ = false;
+    http::StealableHttp1ConnectionPoolSet http1_pool_;
     TokenRateLimitService rate_limiters_;
     RateLimitShardRing rate_limit_ring_;
     TokenRateLimitRemoteClient rate_limit_remote_client_;
     TokenRateLimitCoordinator rate_limit_coordinator_;
+    ConcurrencyLimitService concurrency_limit_service_;
+    ConcurrencyLimitRemoteClient concurrency_limit_remote_client_;
+    ConcurrencyLimitCoordinator concurrency_limit_coordinator_;
     ProviderConnectionManager provider_connections_;
     ProviderHttpClient provider_client_;
     AiServerMetrics metrics_;

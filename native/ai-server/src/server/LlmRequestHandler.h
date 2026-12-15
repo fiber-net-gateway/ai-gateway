@@ -5,6 +5,7 @@
 #if AI_SERVER_AUDIT_HTTP
 #include "../audit/LlmAuditHttpSender.h"
 #endif
+#include "../limit/ConcurrencyLimitCoordinator.h"
 #include "../limit/TokenRateLimitCoordinator.h"
 #include "../observability/AiServerMetrics.h"
 #include "../protocol/LlmBody.h"
@@ -31,9 +32,11 @@ class LlmRequestHandler {
 public:
     LlmRequestHandler(ProviderHttpClient &provider_client, ProviderRuntimeRegistry &provider_runtime,
                       TokenRateLimitCoordinator &rate_limiters, AiServerMetrics::Worker &metrics,
-                      std::size_t audit_max_record_bytes, LlmAuditHttpSender *audit_http_sender = nullptr) noexcept :
+                      std::size_t audit_max_record_bytes, LlmAuditHttpSender *audit_http_sender = nullptr,
+                      ConcurrencyLimitCoordinator *concurrency_limiters = nullptr) noexcept :
         provider_client_(&provider_client), provider_runtime_(&provider_runtime), rate_limiters_(&rate_limiters),
-        metrics_(&metrics), audit_max_record_bytes_(audit_max_record_bytes), audit_http_sender_(audit_http_sender) {}
+        concurrency_limiters_(concurrency_limiters), metrics_(&metrics),
+        audit_max_record_bytes_(audit_max_record_bytes), audit_http_sender_(audit_http_sender) {}
 
     [[nodiscard]] async::Task<void> handle(http::HttpExchange &exchange, LlmWireProtocol protocol,
                                            std::shared_ptr<const LlmConfigSnapshot> config,
@@ -43,6 +46,7 @@ private:
     ProviderHttpClient *provider_client_ = nullptr;
     ProviderRuntimeRegistry *provider_runtime_ = nullptr;
     TokenRateLimitCoordinator *rate_limiters_ = nullptr;
+    ConcurrencyLimitCoordinator *concurrency_limiters_ = nullptr;
     AiServerMetrics::Worker *metrics_ = nullptr;
     std::size_t audit_max_record_bytes_ = 0;
     LlmAuditHttpSender *audit_http_sender_ = nullptr;

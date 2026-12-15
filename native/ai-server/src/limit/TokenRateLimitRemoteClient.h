@@ -6,6 +6,7 @@
 
 #include <cstdint>
 #include <expected>
+#include <optional>
 #include <string>
 #include <string_view>
 
@@ -14,7 +15,7 @@
 #include <fiber/common/NonCopyable.h>
 #include <fiber/common/NonMovable.h>
 #include <fiber/event/EventLoopGroup.h>
-#include <fiber/http/LocalHttp1ConnectionPoolSet.h>
+#include <fiber/http/StealableHttp1ConnectionPoolSet.h>
 
 namespace fiber::cat {
 struct MessageTraceContext;
@@ -42,6 +43,7 @@ struct RateLimitRemoteError {
 class TokenRateLimitRemoteClient final : public common::NonCopyable, public common::NonMovable {
 public:
     explicit TokenRateLimitRemoteClient(event::EventLoopGroup &workers) noexcept;
+    explicit TokenRateLimitRemoteClient(http::StealableHttp1ConnectionPoolSet &shared_pool) noexcept;
     ~TokenRateLimitRemoteClient();
 
     [[nodiscard]] bool init() noexcept;
@@ -60,7 +62,8 @@ private:
     post(const RateLimitNode &node, std::string_view path, std::string request_body,
          const cat::MessageTraceContext *cat_context, std::string_view trace_state) noexcept;
 
-    http::LocalHttp1ConnectionPoolSet pool_;
+    std::optional<http::StealableHttp1ConnectionPoolSet> owned_pool_;
+    http::StealableHttp1ConnectionPoolSet *pool_ = nullptr;
     bool initialized_ = false;
 };
 

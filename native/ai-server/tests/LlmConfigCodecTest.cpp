@@ -143,4 +143,55 @@ TEST(LlmConfigCodecTest, ValidatesDynamicConfigNamesAndRelationships) {
     EXPECT_EQ(swrr.error().field, "data[0].load-balance.service-instance-policy");
 }
 
+TEST(LlmConfigCodecTest, ParsesAndValidatesModelConcurrencyLimit) {
+    const std::string valid_json = R"({
+        "version": 3,
+        "data": [
+            {
+                "model-name": "m-kebab",
+                "providers": ["openai"],
+                "concurrency-limit": {
+                    "max-concurrency-per-user": 8
+                }
+            },
+            {
+                "modelName": "m-camel",
+                "providers": ["openai"],
+                "concurrencyLimit": {
+                    "maxConcurrencyPerUser": 4
+                }
+            },
+            {
+                "model-name": "m-none",
+                "providers": ["openai"]
+            }
+        ]
+    })";
+    auto parsed = parse_models_config(valid_json, "models-md5");
+    ASSERT_TRUE(parsed) << parsed.error().message;
+    ASSERT_EQ(parsed->models.size(), 3u);
+    ASSERT_TRUE(parsed->models[0].concurrency_limit.has_value());
+    EXPECT_EQ(parsed->models[0].concurrency_limit->max_concurrency_per_user, 8u);
+    ASSERT_TRUE(parsed->models[1].concurrency_limit.has_value());
+    EXPECT_EQ(parsed->models[1].concurrency_limit->max_concurrency_per_user, 4u);
+    EXPECT_FALSE(parsed->models[2].concurrency_limit.has_value());
+
+    auto zero = parse_models_config(
+            R"({"data":[{"model-name":"m","providers":["openai"],"concurrency-limit":{"max-concurrency-per-user":0}}]})",
+            "models-md5");
+    ASSERT_FALSE(zero);
+    EXPECT_EQ(zero.error().field, "data[0].concurrency-limit.max-concurrency-per-user");
+
+    auto negative = parse_models_config(
+            R"({"data":[{"model-name":"m","providers":["openai"],"concurrency-limit":{"max-concurrency-per-user":-2}}]})",
+            "models-md5");
+    ASSERT_FALSE(negative);
+    EXPECT_EQ(negative.error().field, "data[0].concurrency-limit.max-concurrency-per-user");
+
+    auto missing = parse_models_config(R"({"data":[{"model-name":"m","providers":["openai"],"concurrency-limit":{}}]})",
+                                       "models-md5");
+    ASSERT_FALSE(missing);
+    EXPECT_EQ(missing.error().field, "data[0].concurrency-limit.max-concurrency-per-user");
+}
+
 } // namespace

@@ -11,6 +11,13 @@ add_library(ai_server_core STATIC
     "${CMAKE_CURRENT_LIST_DIR}/src/config/LlmConfigManager.cpp"
     "${CMAKE_CURRENT_LIST_DIR}/src/config/LlmConfigSnapshot.cpp"
     "${CMAKE_CURRENT_LIST_DIR}/src/discovery/WeightedRendezvous.cpp"
+    "${CMAKE_CURRENT_LIST_DIR}/src/limit/ConcurrencyLimitCoordinator.cpp"
+    "${CMAKE_CURRENT_LIST_DIR}/src/limit/ConcurrencyLimitHttpCodec.cpp"
+    "${CMAKE_CURRENT_LIST_DIR}/src/limit/ConcurrencyLimitRemoteClient.cpp"
+    "${CMAKE_CURRENT_LIST_DIR}/src/limit/ConcurrencyLimitService.cpp"
+    "${CMAKE_CURRENT_LIST_DIR}/src/limit/ConcurrencyLimitStore.cpp"
+    "${CMAKE_CURRENT_LIST_DIR}/src/limit/ConcurrencyMemoryBudget.cpp"
+    "${CMAKE_CURRENT_LIST_DIR}/src/limit/InternalPeerHttpClient.cpp"
     "${CMAKE_CURRENT_LIST_DIR}/src/limit/RateLimitHash.cpp"
     "${CMAKE_CURRENT_LIST_DIR}/src/limit/RateLimitHttpCodec.cpp"
     "${CMAKE_CURRENT_LIST_DIR}/src/limit/RateLimitClusterMembership.cpp"
@@ -41,6 +48,7 @@ add_library(ai_server_core STATIC
     "${CMAKE_CURRENT_LIST_DIR}/src/protocol/EmbeddingObservation.cpp"
     "${CMAKE_CURRENT_LIST_DIR}/src/routing/ModelAuthorization.cpp"
     "${CMAKE_CURRENT_LIST_DIR}/src/routing/ProviderRouteKey.cpp"
+    "${CMAKE_CURRENT_LIST_DIR}/src/server/ConcurrencyLimitHttpHandler.cpp"
     "${CMAKE_CURRENT_LIST_DIR}/src/server/HttpResponse.cpp"
     "${CMAKE_CURRENT_LIST_DIR}/src/server/InitialConfigStartupGate.cpp"
     "${CMAKE_CURRENT_LIST_DIR}/src/server/LlmRequestHandler.cpp"
@@ -78,6 +86,7 @@ if (FIBER_BUILD_TESTS AND (GTest_FOUND OR TARGET GTest::gtest_main))
     include(GoogleTest)
 
     set(ai_server_test_sources
+        "${CMAKE_CURRENT_LIST_DIR}/tests/ConcurrencyLimitTest.cpp"
         "${CMAKE_CURRENT_LIST_DIR}/tests/EmbeddingProtocolTest.cpp"
         "${CMAKE_CURRENT_LIST_DIR}/tests/EmbeddingProxyIntegrationTest.cpp"
         "${CMAKE_CURRENT_LIST_DIR}/tests/ResponsesProtocolTest.cpp"

@@ -10,6 +10,7 @@
 #include <chrono>
 #include <cstdint>
 #include <expected>
+#include <optional>
 #include <span>
 #include <string>
 #include <string_view>
@@ -75,6 +76,9 @@ public:
                                        ProviderPoolOptions pool_options = {}) noexcept;
     ProviderConnectionManager(event::EventLoopGroup &workers, dns::SharedDnsCache2 &dns_cache,
                               ProviderPoolOptions pool_options, WorkerDnsService::Options dns_options) noexcept;
+    ProviderConnectionManager(event::EventLoopGroup &workers, dns::SharedDnsCache2 &dns_cache,
+                              http::StealableHttp1ConnectionPoolSet &shared_pool,
+                              WorkerDnsService::Options dns_options = {}) noexcept;
     ~ProviderConnectionManager();
 
     [[nodiscard]] async::Task<bool> init() noexcept;
@@ -90,7 +94,8 @@ private:
     event::EventLoopGroup *workers_ = nullptr;
     dns::SharedDnsCache2 *dns_cache_ = nullptr;
     WorkerDnsService dns_;
-    http::StealableHttp1ConnectionPoolSet pool_;
+    std::optional<http::StealableHttp1ConnectionPoolSet> owned_pool_;
+    http::StealableHttp1ConnectionPoolSet *pool_ = nullptr;
     bool pool_initialized_ = false;
     bool initialized_ = false;
 };

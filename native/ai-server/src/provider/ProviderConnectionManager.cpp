@@ -111,12 +111,19 @@ ProviderConnectionManager::ProviderConnectionManager(event::EventLoopGroup &work
                                                      ProviderPoolOptions pool_options,
                                                      WorkerDnsService::Options dns_options) noexcept :
     workers_(&workers), dns_cache_(&dns_cache), dns_(std::move(dns_options)),
-    pool_(workers, http::Http1ConnectionPoolCore::Options{
-                           .max_idle_per_group = pool_options.max_idle_per_group,
-                           .max_idle_total = pool_options.max_idle_total,
-                           .idle_timeout = pool_options.idle_timeout,
-                           .initial_group_capacity = 16,
-                   }) {}
+    owned_pool_(std::in_place, workers,
+                http::Http1ConnectionPoolCore::Options{
+                        .max_idle_per_group = pool_options.max_idle_per_group,
+                        .max_idle_total = pool_options.max_idle_total,
+                        .idle_timeout = pool_options.idle_timeout,
+                        .initial_group_capacity = 16,
+                }),
+    pool_(&*owned_pool_) {}
+
+ProviderConnectionManager::ProviderConnectionManager(event::EventLoopGroup &workers, dns::SharedDnsCache2 &dns_cache,
+                                                     http::StealableHttp1ConnectionPoolSet &shared_pool,
+                                                     WorkerDnsService::Options dns_options) noexcept :
+    workers_(&workers), dns_cache_(&dns_cache), dns_(std::move(dns_options)), pool_(&shared_pool) {}
 
 ProviderConnectionManager::~ProviderConnectionManager() { FIBER_ASSERT(!initialized_); }
 
@@ -124,14 +131,18 @@ async::Task<bool> ProviderConnectionManager::init() noexcept {
     if (initialized_) {
         co_return true;
     }
-    if (!pool_.init()) {
-        co_return false;
+    if (owned_pool_) {
+        if (!owned_pool_->init()) {
+            co_return false;
+        }
+        pool_initialized_ = true;
     }
-    pool_initialized_ = true;
     if (!co_await dns_.init(*workers_, *dns_cache_)) {
         co_await dns_.shutdown();
-        co_await pool_.shutdown_async();
-        pool_initialized_ = false;
+        if (pool_initialized_) {
+            co_await owned_pool_->shutdown_async();
+            pool_initialized_ = false;
+        }
         co_return false;
     }
     initialized_ = true;
@@ -140,7 +151,7 @@ async::Task<bool> ProviderConnectionManager::init() noexcept {
 
 async::Task<void> ProviderConnectionManager::shutdown() noexcept {
     if (pool_initialized_) {
-        co_await pool_.shutdown_async();
+        co_await owned_pool_->shutdown_async();
         pool_initialized_ = false;
     }
     co_await dns_.shutdown();
@@ -209,7 +220,7 @@ ProviderConnectionManager::acquire(const ResolvedProviderAttempt &attempt, std::
 
     ProviderConnectionLease output;
     output.load_balance = std::move(dial.load_balance);
-    output.lease = co_await pool_.acquire(*dial.key);
+    output.lease = co_await pool_->acquire(*dial.key);
     if (!output.lease.valid()) {
         co_return std::unexpected(error(ProviderConnectionErrorCode::PoolShutdown,
                                         "provider connection pool is shutting down", common::IoErr::Canceled));
@@ -233,7 +244,7 @@ ProviderConnectionManager::acquire(const ResolvedProviderAttempt &attempt, std::
     common::IoErr last_error = common::IoErr::NotFound;
     for (std::uint16_t i = 0; i < dial.addresses.size; ++i) {
         if (i > 0) {
-            output.lease = co_await pool_.acquire(*dial.key);
+            output.lease = co_await pool_->acquire(*dial.key);
             if (!output.lease.valid()) {
                 co_return std::unexpected(error(ProviderConnectionErrorCode::PoolShutdown,
                                                 "provider connection pool is shutting down", common::IoErr::Canceled));

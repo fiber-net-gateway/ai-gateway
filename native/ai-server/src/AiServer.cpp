@@ -1,6 +1,8 @@
 #include "AiServer.h"
+#include "limit/ConcurrencyLimitHttpCodec.h"
 #include "observability/AiServerCatRequest.h"
 #include "observability/AiServerLogCategories.h"
+#include "server/ConcurrencyLimitHttpHandler.h"
 #include "server/HttpResponse.h"
 #include "server/LlmRequestHandler.h"
 #include "server/ModelListingHandler.h"
@@ -81,10 +83,19 @@ AiServer::AiServer(event::EventLoop &accept_loop, event::EventLoopGroup &worker_
                    log::AppenderId audit_appender_id, LlmAuditHttpSender *audit_http_sender) :
     accept_loop_(&accept_loop), worker_group_(&worker_group), cat_client_(cat_client),
     audit_max_record_bytes_(audit_max_record_bytes), audit_appender_id_(audit_appender_id),
-    audit_http_sender_(audit_http_sender), workers_(worker_group.size()), rate_limiters_(worker_group.size()),
-    rate_limit_remote_client_(worker_group),
+    audit_http_sender_(audit_http_sender), workers_(worker_group.size()),
+    http1_pool_(worker_group,
+                http::Http1ConnectionPoolCore::Options{
+                        .max_idle_per_group = pool_options.max_idle_per_group,
+                        .max_idle_total = pool_options.max_idle_total,
+                        .idle_timeout = pool_options.idle_timeout,
+                        .initial_group_capacity = 16,
+                }),
+    rate_limiters_(worker_group.size()), rate_limit_remote_client_(http1_pool_),
     rate_limit_coordinator_(rate_limiters_, rate_limit_ring_, rate_limit_remote_client_),
-    provider_connections_(worker_group, dns_cache, pool_options), provider_client_(provider_connections_),
+    concurrency_limit_service_(worker_group), concurrency_limit_remote_client_(http1_pool_),
+    concurrency_limit_coordinator_(concurrency_limit_service_, rate_limit_ring_, &concurrency_limit_remote_client_),
+    provider_connections_(worker_group, dns_cache, http1_pool_), provider_client_(provider_connections_),
     metrics_(worker_group),
     server_(accept_loop, [this](http::HttpExchange &exchange) { return handle(exchange); }, &worker_group) {
     FIBER_ASSERT(worker_group.size() > 0);
@@ -103,11 +114,30 @@ AiServer::~AiServer() {
 async::Task<bool> AiServer::start_config_workers(LlmConfigManager &config_manager) noexcept {
     FIBER_ASSERT(accept_loop_->in_loop());
     FIBER_ASSERT(!config_workers_started_);
-    if (!metrics_.valid() || !rate_limit_coordinator_.init()) {
+    if (!metrics_.valid() || !http1_pool_.init()) {
         co_return false;
     }
+    http1_pool_initialized_ = true;
     if (!co_await provider_connections_.init()) {
+        co_await http1_pool_.shutdown_async();
+        http1_pool_initialized_ = false;
+        co_return false;
+    }
+    if (!rate_limit_coordinator_.init()) {
+        co_await provider_connections_.shutdown();
+        co_await http1_pool_.shutdown_async();
+        http1_pool_initialized_ = false;
+        co_return false;
+    }
+    if (!concurrency_limit_remote_client_.init() || !concurrency_limit_service_.init() ||
+        !concurrency_limit_coordinator_.init()) {
+        co_await concurrency_limit_coordinator_.shutdown();
+        co_await concurrency_limit_remote_client_.shutdown();
+        co_await concurrency_limit_service_.shutdown();
         co_await rate_limit_coordinator_.shutdown();
+        co_await provider_connections_.shutdown();
+        co_await http1_pool_.shutdown_async();
+        http1_pool_initialized_ = false;
         co_return false;
     }
     config_workers_started_ = true;
@@ -233,7 +263,14 @@ async::Task<void> AiServer::shutdown_and_wait() {
     co_await config_tasks_.join();
     co_await sweep_tasks_.join();
     co_await rate_limit_coordinator_.shutdown();
+    co_await concurrency_limit_coordinator_.shutdown();
+    co_await concurrency_limit_remote_client_.shutdown();
+    co_await concurrency_limit_service_.shutdown();
     co_await provider_connections_.shutdown();
+    if (http1_pool_initialized_) {
+        co_await http1_pool_.shutdown_async();
+        http1_pool_initialized_ = false;
+    }
     metrics_.stop_collecting();
     co_await metrics_.wait_for_idle();
 }
@@ -265,6 +302,15 @@ async::Task<void> AiServer::handle(http::HttpExchange &exchange) {
             co_await handler.handle_check(exchange);
         } else {
             co_await handler.handle_settle(exchange);
+        }
+        co_return;
+    }
+    if (path == kConcurrencyLimitRecordPath || path == kConcurrencyLimitSyncPath) {
+        ConcurrencyLimitHttpHandler handler(concurrency_limit_service_, &cat_request);
+        if (path == kConcurrencyLimitRecordPath) {
+            co_await handler.handle_record(exchange);
+        } else {
+            co_await handler.handle_sync(exchange);
         }
         co_return;
     }
@@ -307,12 +353,13 @@ async::Task<void> AiServer::handle(http::HttpExchange &exchange) {
         metrics.request_started(protocol);
         const auto started = event::EventLoop::current().now();
         LlmRequestHandler handler(provider_client_, worker.provider_runtime, rate_limit_coordinator_, metrics,
-                                  audit_max_record_bytes_
+                                  audit_max_record_bytes_,
 #if AI_SERVER_AUDIT_HTTP
-                                  ,
-                                  audit_http_sender_
+                                  audit_http_sender_,
+#else
+                                  nullptr,
 #endif
-        );
+                                  &concurrency_limit_coordinator_);
         co_await handler.handle(exchange, protocol, worker.config, &cat_request);
         metrics.request_finished(
                 protocol, exchange.response_stats(),

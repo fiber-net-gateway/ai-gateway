@@ -67,6 +67,9 @@ std::expected<void, RateLimitRingError> RateLimitShardRing::update(std::uint64_t
     next->entries.reserve(virtual_node_count);
     for (std::size_t node_index = 0; node_index < next->nodes.size(); ++node_index) {
         const RateLimitNode &node = next->nodes[node_index];
+        if (node.local && !next->local_node_index) {
+            next->local_node_index = node_index;
+        }
         const std::size_t count = kVirtualNodesPerWeight * node.weight;
         for (std::size_t i = 0; i < count; ++i) {
             std::string virtual_node_key;
@@ -104,19 +107,35 @@ std::shared_ptr<const RateLimitRingSnapshot> RateLimitShardRing::snapshot() cons
 #endif
 }
 
-std::optional<RateLimitNode> RateLimitShardRing::locate(std::string_view user_id, std::string_view model_name) const {
+std::optional<std::string> RateLimitShardRing::local_node_id() const {
+    const auto current = snapshot();
+    if (!current || !current->local_node_index || *current->local_node_index >= current->nodes.size()) {
+        return std::nullopt;
+    }
+    return current->nodes[*current->local_node_index].node_id;
+}
+
+std::optional<RateLimitNode> RateLimitShardRing::locate_hash(std::uint64_t hash) const {
     const auto current = snapshot();
     if (!current || current->entries.empty()) {
         return std::nullopt;
     }
-    const std::int64_t key_hash = java_long(rate_limit_key_hash64(user_id, model_name));
+    const std::int64_t key_hash = java_long(hash);
     auto found = std::lower_bound(
             current->entries.begin(), current->entries.end(), key_hash,
-            [](const RateLimitRingSnapshot::Entry &entry, std::int64_t hash) { return entry.hash < hash; });
+            [](const RateLimitRingSnapshot::Entry &entry, std::int64_t entry_hash) { return entry.hash < entry_hash; });
     if (found == current->entries.end()) {
         found = current->entries.begin();
     }
     return current->nodes[found->node_index];
+}
+
+std::optional<RateLimitNode> RateLimitShardRing::locate_key(std::string_view key) const {
+    return locate_hash(rate_limit_hash64(key));
+}
+
+std::optional<RateLimitNode> RateLimitShardRing::locate(std::string_view user_id, std::string_view model_name) const {
+    return locate_hash(rate_limit_key_hash64(user_id, model_name));
 }
 
 std::optional<std::string> java_self_service_node_id(std::string_view ipv4, std::uint16_t port) {

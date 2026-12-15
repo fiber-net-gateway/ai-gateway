@@ -370,6 +370,33 @@ std::expected<std::optional<ModelRateLimitConfig>, LlmConfigError> parse_rate_li
             ModelRateLimitConfig{.window_duration_millis = **window, .max_tokens_per_window = **max_tokens});
 }
 
+std::expected<std::optional<ModelConcurrencyLimitConfig>, LlmConfigError>
+parse_concurrency_limit(const JsonAny *value, std::string_view base_path) {
+    if (!value || value->is_null()) {
+        return std::optional<ModelConcurrencyLimitConfig>{};
+    }
+    auto object_result = require_object(value, base_path);
+    if (!object_result) {
+        return std::unexpected(std::move(object_result.error()));
+    }
+    const JsonObject<JsonAny> &object = **object_result;
+    auto max_concurrency = optional_integer(object, {"max-concurrency-per-user", "maxConcurrencyPerUser"},
+                                            std::string(base_path) + ".max-concurrency-per-user");
+    if (!max_concurrency) {
+        return std::unexpected(std::move(max_concurrency.error()));
+    }
+    if (!*max_concurrency) {
+        return std::unexpected(missing_field(std::string(base_path) + ".max-concurrency-per-user"));
+    }
+    if (**max_concurrency <= 0) {
+        return std::unexpected(
+                invalid_field(std::string(base_path) + ".max-concurrency-per-user", "must be greater than zero"));
+    }
+    return std::optional<ModelConcurrencyLimitConfig>(ModelConcurrencyLimitConfig{
+            .max_concurrency_per_user = static_cast<std::uint64_t>(**max_concurrency),
+    });
+}
+
 } // namespace
 
 bool valid_provider_name(std::string_view name) noexcept { return valid_name(name, 128, false); }
@@ -776,6 +803,13 @@ std::expected<ModelsConfigSnapshot, LlmConfigError> parse_models_config(std::str
             return std::unexpected(std::move(rate_limit.error()));
         }
         definition.rate_limit = std::move(*rate_limit);
+
+        auto concurrency_limit = parse_concurrency_limit(find_alias(**item, {"concurrency-limit", "concurrencyLimit"}),
+                                                         base_path + ".concurrency-limit");
+        if (!concurrency_limit) {
+            return std::unexpected(std::move(concurrency_limit.error()));
+        }
+        definition.concurrency_limit = std::move(*concurrency_limit);
         snapshot.models.push_back(std::move(definition));
     }
     return snapshot;
