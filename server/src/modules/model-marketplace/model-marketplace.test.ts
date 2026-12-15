@@ -737,6 +737,7 @@ test('renderer uses fixed Data IDs, deterministic ordering and exact int64 JSON 
             updatedAt: now,
           },
         ],
+        vipKeys: [],
         createdBy: '00000000-0000-4000-8000-000000000004',
         createdAt: now,
         updatedBy: '00000000-0000-4000-8000-000000000004',
@@ -1083,4 +1084,286 @@ test('model marketplace validates, persists, and renders per-user concurrency li
   assert.deepEqual(parsedModels.data[0]['concurrency-limit'], {
     'max-concurrency-per-user': 15,
   })
+})
+
+test('Provider VIP keys validate strictly, partition rnacos output, guard bound token deletes, and preserve bindings on rotation', async (context) => {
+  const publisher = new FakeMarketplacePublisher()
+  const app = buildApp({ marketplacePublisher: publisher })
+  context.after(() => app.close())
+
+  const login = await app.inject({
+    method: 'POST',
+    url: '/api/auth/development-login',
+    payload: { username: 'admin' },
+  })
+  assert.equal(login.statusCode, 200)
+  const cookie = cookieHeader(login.headers['set-cookie'])
+  const csrf = cookieValue(cookie, 'fg_csrf')
+
+  const envs = await app.inject({
+    method: 'GET',
+    url: '/api/me/environments',
+    headers: { cookie },
+  })
+  const environmentId = envs.json().items[0].environment.id as string
+
+  const empty = await app.inject({
+    method: 'GET',
+    url: `/api/environments/${environmentId}/models?view=admin`,
+    headers: { cookie },
+  })
+  assert.equal(empty.statusCode, 200)
+  const draftId = empty.json().draft.id as string
+
+  // Create two ACTIVE users and one SUSPENDED user.
+  const createUser = async (username: string, status: 'ACTIVE' | 'SUSPENDED') => {
+    const res = await app.inject({
+      method: 'POST',
+      url: '/api/admin/users',
+      headers: { cookie, 'x-csrf-token': csrf },
+      payload: {
+        username,
+        displayName: username,
+        email: `${username}@example.test`,
+        systemRole: 'USER',
+        externalSubject: `sub-${username}`,
+        environmentIds: [environmentId],
+      },
+    })
+    assert.equal(res.statusCode, 201, res.body)
+    const createdUser = res.json().user as { id: string; revision: number }
+    const updateRes = await app.inject({
+      method: 'PATCH',
+      url: `/api/admin/users/${createdUser.id}`,
+      headers: { cookie, 'x-csrf-token': csrf },
+      payload: { status, revision: createdUser.revision },
+    })
+    assert.equal(updateRes.statusCode, 200, updateRes.body)
+    return createdUser.id
+  }
+  const aliceId = await createUser('vip-alice', 'ACTIVE')
+  const bobId = await createUser('vip-bob', 'ACTIVE')
+  const suspendedId = await createUser('vip-suspended', 'SUSPENDED')
+
+  // Reject conflicting token assignment across two VIP users.
+  const conflict = await app.inject({
+    method: 'POST',
+    url: `/api/environments/${environmentId}/drafts/${draftId}/providers`,
+    headers: {
+      cookie,
+      'x-csrf-token': csrf,
+      'idempotency-key': 'vip-provider-conflict-0001',
+      'if-match': '"1"',
+    },
+    payload: {
+      ...providerMutation('SHARED_SECRET_001'),
+      authentication: {
+        mode: 'BEARER_TOKEN_POOL',
+        tokens: [
+          { name: 'shared-1', secretAction: 'replace', value: 'SECRET_SHARED_001' },
+          { name: 'vip-1', secretAction: 'replace', value: 'SECRET_VIP_001' },
+        ],
+      },
+      vipKeys: [
+        { userId: aliceId, tokenNames: ['vip-1'] },
+        { userId: bobId, tokenNames: ['vip-1'] },
+      ],
+    },
+  })
+  assert.equal(conflict.statusCode, 422)
+  assert.equal(conflict.json().code, 'PROVIDER_VIP_TOKEN_CONFLICT')
+
+  // Reject binding a suspended user.
+  const inactiveUser = await app.inject({
+    method: 'POST',
+    url: `/api/environments/${environmentId}/drafts/${draftId}/providers`,
+    headers: {
+      cookie,
+      'x-csrf-token': csrf,
+      'idempotency-key': 'vip-provider-inactive-0001',
+      'if-match': '"1"',
+    },
+    payload: {
+      ...providerMutation('SHARED_SECRET_001'),
+      authentication: {
+        mode: 'BEARER_TOKEN_POOL',
+        tokens: [{ name: 'vip-1', secretAction: 'replace', value: 'SECRET_VIP_001' }],
+      },
+      vipKeys: [{ userId: suspendedId, tokenNames: ['vip-1'] }],
+    },
+  })
+  assert.equal(inactiveUser.statusCode, 422)
+  assert.equal(inactiveUser.json().code, 'PROVIDER_VIP_USER_INACTIVE')
+
+  // Create provider with 1 shared token and 2 VIP tokens for alice.
+  const created = await app.inject({
+    method: 'POST',
+    url: `/api/environments/${environmentId}/drafts/${draftId}/providers`,
+    headers: {
+      cookie,
+      'x-csrf-token': csrf,
+      'idempotency-key': 'vip-provider-create-0001',
+      'if-match': '"1"',
+    },
+    payload: {
+      ...providerMutation('SHARED_SECRET_001'),
+      authentication: {
+        mode: 'BEARER_TOKEN_POOL',
+        tokens: [
+          { name: 'shared-1', secretAction: 'replace', value: 'SECRET_SHARED_001' },
+          { name: 'vip-a1', secretAction: 'replace', value: 'SECRET_VIP_A1' },
+          { name: 'vip-a2', secretAction: 'replace', value: 'SECRET_VIP_A2' },
+        ],
+      },
+      vipKeys: [{ userId: aliceId, tokenNames: ['vip-a2', 'vip-a1'] }],
+    },
+  })
+  assert.equal(created.statusCode, 201, created.body)
+  assert.ok(!created.body.includes('SECRET_VIP_A1'))
+  assert.ok(!created.body.includes('SECRET_SHARED_001'))
+  const provider = created.json()
+  assert.equal(provider.sharedTokenCount, 1)
+  assert.equal(provider.vipTokenCount, 2)
+  assert.equal(provider.vipKeys.length, 1)
+  assert.equal(provider.vipKeys[0].username, 'vip-alice')
+  assert.deepEqual(provider.vipKeys[0].tokenNames, ['vip-a1', 'vip-a2'])
+  const vipToken = provider.tokens.find((token: { name: string }) => token.name === 'vip-a1')
+  assert.deepEqual(vipToken.vipOwner, { userId: aliceId, username: 'vip-alice' })
+
+  // Deleting a VIP-bound token via single-token endpoint must return 409.
+  const deleteBound = await app.inject({
+    method: 'PATCH',
+    url: `/api/environments/${environmentId}/drafts/${draftId}/providers/${provider.id}/tokens/${vipToken.id}`,
+    headers: {
+      cookie,
+      'x-csrf-token': csrf,
+      'idempotency-key': 'vip-token-delete-guard-0001',
+      'if-match': created.headers.etag as string,
+    },
+    payload: { secretAction: 'delete', reason: 'cleanup' },
+  })
+  assert.equal(deleteBound.statusCode, 409)
+  assert.equal(deleteBound.json().code, 'PROVIDER_TOKEN_BOUND_TO_VIP_USER')
+
+  // Rotating a VIP-bound token preserves its VIP ownership.
+  const rotated = await app.inject({
+    method: 'PATCH',
+    url: `/api/environments/${environmentId}/drafts/${draftId}/providers/${provider.id}/tokens/${vipToken.id}`,
+    headers: {
+      cookie,
+      'x-csrf-token': csrf,
+      'idempotency-key': 'vip-token-rotate-0001',
+      'if-match': created.headers.etag as string,
+    },
+    payload: { secretAction: 'replace', value: 'SECRET_VIP_A1_ROTATED', reason: 'rotate' },
+  })
+  assert.equal(rotated.statusCode, 200, rotated.body)
+  assert.ok(!rotated.body.includes('SECRET_VIP_A1_ROTATED'))
+
+  // Bind provider to a model and publish to verify disjoint rnacos payload.
+  const createdModel = await app.inject({
+    method: 'POST',
+    url: `/api/environments/${environmentId}/drafts/${draftId}/models`,
+    headers: {
+      cookie,
+      'x-csrf-token': csrf,
+      'idempotency-key': 'vip-model-create-0001',
+      'if-match': rotated.headers.etag as string,
+    },
+    payload: mutation(provider.id),
+  })
+  assert.equal(createdModel.statusCode, 201, createdModel.body)
+
+  const submitted = await app.inject({
+    method: 'POST',
+    url: `/api/environments/${environmentId}/drafts/${draftId}/submit`,
+    headers: { cookie, 'x-csrf-token': csrf, 'if-match': createdModel.headers.etag as string },
+  })
+  assert.equal(submitted.statusCode, 202, submitted.body)
+  const releaseId = submitted.json().release.id as string
+
+  const executed = await app.inject({
+    method: 'POST',
+    url: `/api/environments/${environmentId}/releases/${releaseId}/execute`,
+    headers: { cookie, 'x-csrf-token': csrf },
+  })
+  assert.equal(executed.statusCode, 202, executed.body)
+  for (let attempt = 0; attempt < 20; attempt += 1) {
+    const status = await app.inject({
+      method: 'GET',
+      url: `/api/environments/${environmentId}/releases/${releaseId}`,
+      headers: { cookie },
+    })
+    if (status.json().state !== 'PUBLISHING') break
+    await new Promise((resolve) => setTimeout(resolve, 0))
+  }
+
+  const renderedProvider = await publisher.read({
+    environmentId,
+    group: 'LLM-SERVER',
+    dataId: `ploto.ai-llm.provider.${provider.providerName}`,
+  })
+  assert.ok(renderedProvider.content)
+  const parsed = JSON.parse(renderedProvider.content)
+  assert.deepEqual(parsed.data['api-tokens'], [{ name: 'shared-1', token: 'SECRET_SHARED_001' }])
+  assert.deepEqual(parsed.data['vip-key'], [
+    {
+      'authed-user': 'vip-alice',
+      'api-tokens': [
+        { name: 'vip-a1', token: 'SECRET_VIP_A1_ROTATED' },
+        { name: 'vip-a2', token: 'SECRET_VIP_A2' },
+      ],
+    },
+  ])
+
+  // Assign all tokens to VIP users and verify environment validation emits PROVIDER_SHARED_POOL_EMPTY warning.
+  const detail = await app.inject({
+    method: 'GET',
+    url: `/api/environments/${environmentId}/providers/${provider.id}`,
+    headers: { cookie },
+  })
+  assert.equal(detail.statusCode, 200)
+  const allVip = await app.inject({
+    method: 'PATCH',
+    url: `/api/environments/${environmentId}/drafts/${draftId}/providers/${provider.id}`,
+    headers: {
+      cookie,
+      'x-csrf-token': csrf,
+      'if-match': detail.headers.etag as string,
+    },
+    payload: {
+      ...providerMutation('UNUSED'),
+      authentication: {
+        mode: 'BEARER_TOKEN_POOL',
+        tokens: detail.json().tokens.map((t: { id: string; name: string }) => ({
+          id: t.id,
+          name: t.name,
+          secretAction: 'keep',
+        })),
+      },
+      vipKeys: [
+        { userId: aliceId, tokenNames: ['vip-a1', 'vip-a2'] },
+        { userId: bobId, tokenNames: ['shared-1'] },
+      ],
+    },
+  })
+  assert.equal(allVip.statusCode, 200, allVip.body)
+  assert.equal(allVip.json().provider.sharedTokenCount, 0)
+  assert.equal(allVip.json().provider.vipTokenCount, 3)
+
+  const validated = await app.inject({
+    method: 'POST',
+    url: `/api/environments/${environmentId}/drafts/${draftId}/validate`,
+    headers: { cookie, 'x-csrf-token': csrf },
+  })
+  assert.equal(validated.statusCode, 200, validated.body)
+  assert.equal(validated.json().valid, true)
+  assert.ok(
+    validated
+      .json()
+      .issues.some(
+        (issue: { code: string; severity: string }) =>
+          issue.code === 'PROVIDER_SHARED_POOL_EMPTY' && issue.severity === 'WARNING',
+      ),
+  )
 })

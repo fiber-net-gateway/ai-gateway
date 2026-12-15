@@ -63,11 +63,25 @@ async function renderProvider(
   secrets: MarketplaceSecretService,
   configVersion: number,
 ): Promise<RenderedResource> {
-  const tokens: Array<{ name: string; token: string }> = []
+  const sharedTokens: Array<{ name: string; token: string }> = []
+  const vipEntries: Array<{
+    'authed-user': string
+    'api-tokens': Array<{ name: string; token: string }>
+  }> = []
+  const tokenById = new Map(provider.tokens.map((token) => [token.id, token]))
+  const vipTokenIds = new Set<string>()
+  const sortedVipKeys = [...(provider.vipKeys ?? [])].sort((left, right) =>
+    left.username.localeCompare(right.username, 'en'),
+  )
+  for (const entry of sortedVipKeys) {
+    for (const tokenId of entry.tokenIds) vipTokenIds.add(tokenId)
+  }
+
   try {
-    for (const token of [...provider.tokens].sort((left, right) =>
-      left.name.localeCompare(right.name, 'en'),
-    )) {
+    const sharedRecords = provider.tokens
+      .filter((token) => !vipTokenIds.has(token.id))
+      .sort((left, right) => left.name.localeCompare(right.name, 'en'))
+    for (const token of sharedRecords) {
       const secret = await secrets.decryptForPublication({
         environmentId: version.environmentId,
         providerId: provider.id,
@@ -75,35 +89,69 @@ async function renderProvider(
         secretId: token.secretId,
       })
       try {
-        tokens.push({ name: token.name, token: Buffer.from(secret.bytes).toString('utf8') })
+        sharedTokens.push({ name: token.name, token: Buffer.from(secret.bytes).toString('utf8') })
       } finally {
         secret.dispose()
       }
     }
+
+    for (const entry of sortedVipKeys) {
+      const entryRecords = entry.tokenIds
+        .map((tokenId) => tokenById.get(tokenId))
+        .filter((token): token is NonNullable<typeof token> => Boolean(token))
+        .sort((left, right) => left.name.localeCompare(right.name, 'en'))
+      if (entryRecords.length === 0) continue
+      const decrypted: Array<{ name: string; token: string }> = []
+      vipEntries.push({ 'authed-user': entry.username, 'api-tokens': decrypted })
+      for (const token of entryRecords) {
+        const secret = await secrets.decryptForPublication({
+          environmentId: version.environmentId,
+          providerId: provider.id,
+          tokenId: token.id,
+          secretId: token.secretId,
+        })
+        try {
+          decrypted.push({ name: token.name, token: Buffer.from(secret.bytes).toString('utf8') })
+        } finally {
+          secret.dispose()
+        }
+      }
+    }
+
+    const data: Record<string, unknown> = {
+      provider: provider.providerName,
+      baseurl: provider.baseUrl.replace(/\/+$/u, ''),
+      'api-tokens': sharedTokens,
+      protocol: [...provider.protocols]
+        .sort((left, right) => protocolOrder[left.type] - protocolOrder[right.type])
+        .map((protocol) => ({
+          type: protocolType[protocol.type],
+          path: protocol.path,
+          model: protocol.upstreamModelName,
+        })),
+    }
+    if (vipEntries.length > 0) {
+      data['vip-key'] = vipEntries
+    }
+
     const content = stringifyConfig({
       version: configVersion,
-      data: {
-        provider: provider.providerName,
-        baseurl: provider.baseUrl.replace(/\/+$/u, ''),
-        'api-tokens': tokens,
-        protocol: [...provider.protocols]
-          .sort((left, right) => protocolOrder[left.type] - protocolOrder[right.type])
-          .map((protocol) => ({
-            type: protocolType[protocol.type],
-            path: protocol.path,
-            model: protocol.upstreamModelName,
-          })),
-      },
+      data,
     })
     return {
       group: 'LLM-SERVER',
       dataId: `ploto.ai-llm.provider.${provider.providerName}`,
       content,
-      containsSecret: tokens.length > 0,
+      containsSecret: sharedTokens.length > 0 || vipEntries.length > 0,
     }
   } finally {
-    for (const token of tokens) token.token = ''
-    tokens.length = 0
+    for (const token of sharedTokens) token.token = ''
+    sharedTokens.length = 0
+    for (const entry of vipEntries) {
+      for (const token of entry['api-tokens']) token.token = ''
+      entry['api-tokens'].length = 0
+    }
+    vipEntries.length = 0
   }
 }
 

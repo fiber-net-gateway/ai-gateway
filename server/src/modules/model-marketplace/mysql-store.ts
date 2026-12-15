@@ -143,6 +143,13 @@ interface TokenSpecRow extends RowDataPacket {
   updated_at: Date
 }
 
+interface ProviderVipKeyRow extends RowDataPacket {
+  provider_id: string
+  token_id: string
+  user_id: string
+  username: string
+}
+
 interface TagRow extends RowDataPacket {
   model_id: string
   tag: string
@@ -713,6 +720,7 @@ export class MySqlMarketplaceStore implements MarketplaceStore {
       protocols,
       tokens,
       tokenSpecs,
+      vipKeys,
       groups,
       tags,
     ] = await Promise.all([
@@ -776,6 +784,13 @@ export class MySqlMarketplaceStore implements MarketplaceStore {
            WHERE version_id = UUID_TO_BIN(?)`,
         [row.id],
       ),
+      this.pool.query<ProviderVipKeyRow[]>(
+        `SELECT BIN_TO_UUID(provider_id) AS provider_id, BIN_TO_UUID(token_id) AS token_id,
+                  BIN_TO_UUID(user_id) AS user_id, username
+           FROM marketplace_provider_vip_keys
+           WHERE version_id = UUID_TO_BIN(?)`,
+        [row.id],
+      ),
       this.pool.query<GroupRow[]>(
         `SELECT BIN_TO_UUID(model_id) AS model_id, BIN_TO_UUID(user_group_id) AS user_group_id,
                   user_group_name
@@ -800,6 +815,7 @@ export class MySqlMarketplaceStore implements MarketplaceStore {
       protocols[0],
       tokens[0],
       tokenSpecs[0],
+      vipKeys[0],
       groups[0],
       tags[0],
     )
@@ -920,6 +936,7 @@ function assembleVersion(
   protocols: ProtocolRow[],
   tokenIdentities: TokenIdentityRow[],
   tokenSpecs: TokenSpecRow[],
+  vipKeyRows: ProviderVipKeyRow[],
   groups: GroupRow[],
   tags: TagRow[],
 ): MarketplaceVersionRecord {
@@ -955,6 +972,30 @@ function assembleVersion(
     })
     tokensByProvider.set(tokenSpec.provider_id, list)
   }
+  const vipKeysByProvider = new Map<string, MarketplaceProviderRecord['vipKeys']>()
+  const vipUserMapByProvider = new Map<
+    string,
+    Map<string, { userId: string; username: string; tokenIds: string[] }>
+  >()
+  for (const vipRow of vipKeyRows) {
+    let byUser = vipUserMapByProvider.get(vipRow.provider_id)
+    if (!byUser) {
+      byUser = new Map()
+      vipUserMapByProvider.set(vipRow.provider_id, byUser)
+    }
+    let entry = byUser.get(vipRow.user_id)
+    if (!entry) {
+      entry = { userId: vipRow.user_id, username: vipRow.username, tokenIds: [] }
+      byUser.set(vipRow.user_id, entry)
+    }
+    entry.tokenIds.push(vipRow.token_id)
+  }
+  for (const [providerId, byUser] of vipUserMapByProvider) {
+    vipKeysByProvider.set(
+      providerId,
+      [...byUser.values()].sort((left, right) => left.username.localeCompare(right.username, 'en')),
+    )
+  }
   const bindingsByModel = new Map<string, BindingRow[]>()
   for (const binding of bindings) {
     const list = bindingsByModel.get(binding.model_id) ?? []
@@ -985,6 +1026,7 @@ function assembleVersion(
       baseUrl: spec.base_url,
       protocols: protocolsByProvider.get(identity.id) ?? [],
       tokens: tokensByProvider.get(identity.id) ?? [],
+      vipKeys: vipKeysByProvider.get(identity.id) ?? [],
       createdBy: identity.created_by,
       createdAt: identity.created_at.toISOString(),
       updatedBy: spec.updated_by,
@@ -1128,6 +1170,7 @@ async function persistSnapshot(
     )
   }
   for (const table of [
+    'marketplace_provider_vip_keys',
     'marketplace_provider_token_specs',
     'marketplace_provider_protocols',
     'marketplace_model_provider_bindings',
@@ -1237,6 +1280,24 @@ async function persistSnapshot(
           date(token.updatedAt),
         ],
       )
+    }
+    for (const vipEntry of provider.vipKeys ?? []) {
+      for (const tokenId of vipEntry.tokenIds) {
+        await executor.query(
+          `INSERT INTO marketplace_provider_vip_keys
+            (version_id, provider_id, token_id, user_id, username, updated_by, updated_at)
+           VALUES (UUID_TO_BIN(?), UUID_TO_BIN(?), UUID_TO_BIN(?), UUID_TO_BIN(?), ?, UUID_TO_BIN(?), ?)`,
+          [
+            input.versionId,
+            provider.id,
+            tokenId,
+            vipEntry.userId,
+            vipEntry.username,
+            provider.updatedBy,
+            date(provider.updatedAt),
+          ],
+        )
+      }
     }
   }
 }

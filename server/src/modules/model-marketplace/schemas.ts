@@ -63,6 +63,21 @@ const tokenSchema = {
   ],
 } as const
 
+const vipKeyMutationSchema = {
+  type: 'object',
+  additionalProperties: false,
+  required: ['userId', 'tokenNames'],
+  properties: {
+    userId: { type: 'string', format: 'uuid' },
+    tokenNames: {
+      type: 'array',
+      minItems: 1,
+      maxItems: 100,
+      items: { type: 'string', minLength: 1, maxLength: 128 },
+    },
+  },
+} as const
+
 export const providerSchema = {
   type: 'object',
   additionalProperties: false,
@@ -81,6 +96,7 @@ export const providerSchema = {
         confirmUnauthenticated: { type: 'boolean' },
       },
     },
+    vipKeys: { type: 'array', maxItems: 100, items: vipKeyMutationSchema },
     confirmProviderImpact: { type: 'boolean' },
   },
 } as const

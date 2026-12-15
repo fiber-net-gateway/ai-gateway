@@ -107,11 +107,12 @@ async function assertDraft(
   draftId: string,
   actorId: string,
   dependencies: Dependencies,
-): Promise<void> {
+) {
   const environment = await dependencies.marketplace.ensureEnvironment(environmentId, actorId)
   if (environment.draft.id !== draftId) {
     throw new DomainError('DRAFT_NOT_FOUND', 404, '草稿不存在')
   }
+  return environment
 }
 
 function idempotencyKey(request: FastifyRequest): string {
@@ -146,14 +147,47 @@ function needsFreshMfa(environment: EnvironmentRecord, actor: AuthenticatedActor
   }
 }
 
-function mutationNeedsFreshMfa(mutation: ModelMutationInput | ProviderMutationInput): boolean {
+function normalizeVipKeySignature(
+  entries: Array<{ userId: string; tokenNames: string[] }>,
+): string {
+  return JSON.stringify(
+    [...entries]
+      .map((entry) => ({
+        userId: entry.userId,
+        tokenNames: [...entry.tokenNames].sort((left, right) => left.localeCompare(right, 'en')),
+      }))
+      .sort((left, right) => left.userId.localeCompare(right.userId, 'en')),
+  )
+}
+
+function mutationNeedsFreshMfa(
+  mutation: ModelMutationInput | ProviderMutationInput,
+  previousProvider?: {
+    tokens: Array<{ id: string; name: string }>
+    vipKeys?: Array<{ userId: string; tokenIds: string[] }>
+  },
+): boolean {
   if (!('authentication' in mutation)) return false
-  return Boolean(
+  if (
     mutation.confirmProviderImpact ||
     mutation.authentication.tokens.some(
       (token) => token.secretAction === 'replace' || token.secretAction === 'delete',
-    ),
-  )
+    )
+  ) {
+    return true
+  }
+  if (!previousProvider) {
+    return Boolean(mutation.vipKeys?.length)
+  }
+  if (mutation.vipKeys === undefined) return false
+  const tokenNameById = new Map(previousProvider.tokens.map((token) => [token.id, token.name]))
+  const previousNormalized = (previousProvider.vipKeys ?? []).map((entry) => ({
+    userId: entry.userId,
+    tokenNames: entry.tokenIds
+      .map((tokenId) => tokenNameById.get(tokenId))
+      .filter((name): name is string => Boolean(name)),
+  }))
+  return normalizeVipKeySignature(previousNormalized) !== normalizeVipKeySignature(mutation.vipKeys)
 }
 
 export function registerModelMarketplaceRoutes(
@@ -325,9 +359,12 @@ export function registerModelMarketplaceRoutes(
     async (request, reply) => {
       const { env, draftId, providerId } = request.params as DraftProviderParams
       const { actor, environment } = await requireAdmin(request, env, dependencies, true)
-      await assertDraft(env, draftId, actor.user.id, dependencies)
+      const draftEnvironment = await assertDraft(env, draftId, actor.user.id, dependencies)
       const provider = request.body as ProviderMutationInput
-      if (mutationNeedsFreshMfa(provider)) needsFreshMfa(environment, actor)
+      const previousProvider = draftEnvironment.draft.providers.find(
+        (candidate) => candidate.id === providerId && !candidate.archivedAt,
+      )
+      if (mutationNeedsFreshMfa(provider, previousProvider)) needsFreshMfa(environment, actor)
       secretResponse(reply)
       const result = await dependencies.marketplace.updateProvider({
         environmentId: env,

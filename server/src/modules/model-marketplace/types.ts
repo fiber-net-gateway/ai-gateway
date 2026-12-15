@@ -20,6 +20,12 @@ export interface MarketplaceTokenRecord {
   updatedAt: string
 }
 
+export interface MarketplaceProviderVipKeyRecord {
+  userId: string
+  username: string
+  tokenIds: string[]
+}
+
 export interface MarketplaceProtocolRecord {
   type: ProviderProtocolType
   path: string
@@ -35,6 +41,7 @@ export interface MarketplaceProviderRecord {
   baseUrl: string
   protocols: MarketplaceProtocolRecord[]
   tokens: MarketplaceTokenRecord[]
+  vipKeys: MarketplaceProviderVipKeyRecord[]
   createdBy: string
   createdAt: string
   updatedBy: string
@@ -224,6 +231,11 @@ export type TokenMutationInput =
   | { id: string; name: string; secretAction: 'delete' }
   | { name: string; secretAction: 'replace'; value: string }
 
+export interface ProviderVipKeyMutationInput {
+  userId: string
+  tokenNames: string[]
+}
+
 export interface ProviderMutationInput {
   displayName: string
   baseUrl: string
@@ -233,6 +245,7 @@ export interface ProviderMutationInput {
     tokens: TokenMutationInput[]
     confirmUnauthenticated?: boolean
   }
+  vipKeys?: ProviderVipKeyMutationInput[]
   confirmProviderImpact?: boolean
 }
 
@@ -277,6 +290,14 @@ export interface ProviderTokenSafeView {
   configured: true
   fingerprintSuffix: string
   updatedAt: string
+  vipOwner: { userId: string; username: string } | null
+}
+
+export interface ProviderVipKeySafeView {
+  userId: string
+  username: string
+  tokenIds: string[]
+  tokenNames: string[]
 }
 
 export interface ProviderAdminView {
@@ -286,6 +307,9 @@ export interface ProviderAdminView {
   baseUrl: string
   protocols: MarketplaceProtocolRecord[]
   tokens: ProviderTokenSafeView[]
+  vipKeys: ProviderVipKeySafeView[]
+  sharedTokenCount: number
+  vipTokenCount: number
 }
 
 export interface ProviderAdminSummaryView extends ProviderAdminView {
