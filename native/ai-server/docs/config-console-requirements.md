@@ -777,16 +777,19 @@ context path 字段。
 
 CAT 默认关闭。启用后：
 
-| 参数                      | 必填     | 规则                                                                   |
-| ------------------------- | -------- | ---------------------------------------------------------------------- |
-| `CAT_APP_KEY`             | 是       | 非空                                                                   |
-| `CAT_HOSTNAME`            | 是       | 非空                                                                   |
-| `CAT_IP`                  | 否       | 可选覆盖；缺省使用解析出的 Nacos 注册 IPv4；显式值必须是单播 IPv4/IPv6 |
-| `CAT_ROUTER_ADDRESSES`    | 条件必填 | `IPv4:port` 或 `[IPv6]:port`                                           |
-| `CAT_COLLECTOR_ADDRESSES` | 条件必填 | 同上                                                                   |
+| 参数                         | 必填     | 规则                                                                   |
+| ---------------------------- | -------- | ---------------------------------------------------------------------- |
+| `CAT_APP_KEY`                | 是       | 非空                                                                   |
+| `CAT_HOSTNAME`               | 是       | 非空                                                                   |
+| `CAT_IP`                     | 否       | 可选覆盖；缺省使用解析出的 Nacos 注册 IPv4；显式值必须是单播 IPv4/IPv6 |
+| `CAT_ROUTER_ADDRESSES`       | 条件必填 | `IPv4:port` 或 `[IPv6]:port`                                           |
+| `CAT_COLLECTOR_ADDRESSES`    | 条件必填 | 同上                                                                   |
+| `CAT_PROVIDER_TRACE_HEADERS` | 否       | `on` 或 `off`，缺省 `off`；为 `on` 时 CAT 必须已启用                   |
 
 Router 和 Collector 至少一类非空；端口为 1..65535；不解析域名。
 CAT 身份地址在进程启动时确定，并在整个进程生命周期内保持不变。
+`CAT_PROVIDER_TRACE_HEADERS` 只控制 Provider 请求是否携带 CAT/W3C trace header，本身不会
+启用 CAT；sensitive-app 与限流内部 peer 请求始终携带。
 
 ### 13.6 dotenv 导出
 

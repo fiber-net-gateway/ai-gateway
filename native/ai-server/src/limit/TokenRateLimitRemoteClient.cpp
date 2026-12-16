@@ -83,7 +83,7 @@ async::Task<void> TokenRateLimitRemoteClient::shutdown() noexcept {
 
 async::Task<std::expected<RateLimitCheckResponse, RateLimitRemoteError>>
 TokenRateLimitRemoteClient::check(const RateLimitNode &node, const RateLimitCheckRequest &request,
-                                  const cat::MessageTraceContext *cat_context, std::string_view trace_state) noexcept {
+                                  const cat::MessageTraceContext *cat_context, const W3cTraceContext &w3c) noexcept {
     auto encoded = encode_rate_limit_check_request(request);
     if (!encoded) {
         co_return std::unexpected(
@@ -91,7 +91,7 @@ TokenRateLimitRemoteClient::check(const RateLimitNode &node, const RateLimitChec
                                                                      ? common::IoErr::MessageTooLarge
                                                                      : common::IoErr::Invalid));
     }
-    auto response = co_await post(node, kCheckPath, std::move(*encoded), cat_context, trace_state);
+    auto response = co_await post(node, kCheckPath, std::move(*encoded), cat_context, w3c);
     if (!response) {
         co_return std::unexpected(response.error());
     }
@@ -108,7 +108,7 @@ TokenRateLimitRemoteClient::check(const RateLimitNode &node, const RateLimitChec
 
 async::Task<std::expected<RateLimitSettleResponse, RateLimitRemoteError>>
 TokenRateLimitRemoteClient::settle(const RateLimitNode &node, const RateLimitSettleRequest &request,
-                                   const cat::MessageTraceContext *cat_context, std::string_view trace_state) noexcept {
+                                   const cat::MessageTraceContext *cat_context, const W3cTraceContext &w3c) noexcept {
     auto encoded = encode_rate_limit_settle_request(request);
     if (!encoded) {
         co_return std::unexpected(
@@ -116,7 +116,7 @@ TokenRateLimitRemoteClient::settle(const RateLimitNode &node, const RateLimitSet
                                                                      ? common::IoErr::MessageTooLarge
                                                                      : common::IoErr::Invalid));
     }
-    auto response = co_await post(node, kSettlePath, std::move(*encoded), cat_context, trace_state);
+    auto response = co_await post(node, kSettlePath, std::move(*encoded), cat_context, w3c);
     if (!response) {
         co_return std::unexpected(response.error());
     }
@@ -133,12 +133,12 @@ TokenRateLimitRemoteClient::settle(const RateLimitNode &node, const RateLimitSet
 
 async::Task<std::expected<std::string, RateLimitRemoteError>>
 TokenRateLimitRemoteClient::post(const RateLimitNode &node, std::string_view path, std::string request_body,
-                                 const cat::MessageTraceContext *cat_context, std::string_view trace_state) noexcept {
+                                 const cat::MessageTraceContext *cat_context, const W3cTraceContext &w3c) noexcept {
     if (!initialized_ || pool_ == nullptr) {
         co_return std::unexpected(error(RateLimitRemoteErrorCode::PoolUnavailable, common::IoErr::Canceled));
     }
     auto response = co_await post_internal_peer_json(*pool_, node, path, request_body, kRequestTimeout,
-                                                     kMaxRateLimitHttpBodyBytes, cat_context, trace_state);
+                                                     kMaxRateLimitHttpBodyBytes, cat_context, w3c);
     if (!response) {
         co_return std::unexpected(map_transport_error(response.error()));
     }

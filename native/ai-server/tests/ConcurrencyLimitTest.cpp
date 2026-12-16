@@ -151,9 +151,9 @@ public:
     fiber::async::Task<std::expected<ConcurrencyRecordResult, ConcurrencyError>>
     record(const RateLimitNode &owner, const ConcurrencyRemoteRecordRequest &request,
            const fiber::cat::MessageTraceContext *cat_context = nullptr,
-           std::string_view trace_state = {}) noexcept override {
+           const fiber::ai_server::W3cTraceContext &w3c = {}) noexcept override {
         (void) cat_context;
-        (void) trace_state;
+        (void) w3c;
         record_calls_.fetch_add(1, std::memory_order_relaxed);
         std::chrono::milliseconds delay{0};
         ConcurrencyLimitService *target = nullptr;
@@ -186,9 +186,9 @@ public:
     fiber::async::Task<std::expected<ConcurrencySyncResult, ConcurrencyError>>
     sync(const RateLimitNode &owner, const ConcurrencyRemoteSyncRequest &request,
          const fiber::cat::MessageTraceContext *cat_context = nullptr,
-         std::string_view trace_state = {}) noexcept override {
+         const fiber::ai_server::W3cTraceContext &w3c = {}) noexcept override {
         (void) cat_context;
-        (void) trace_state;
+        (void) w3c;
         sync_calls_.fetch_add(1, std::memory_order_relaxed);
         std::size_t fail_left = fail_next_syncs_.load(std::memory_order_acquire);
         while (fail_left > 0) {
@@ -1203,6 +1203,7 @@ SimpleHttpReply post_llm_json(std::uint16_t port, std::string_view token, std::s
     std::string req;
     req.reserve(body.size() + 256);
     req.append("POST /v1/chat/completions HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\n");
+    req.append("traceparent: 00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01\r\n");
     req.append("Authorization: Bearer ");
     req.append(token);
     req.append("\r\nContent-Length: ");
@@ -1358,8 +1359,11 @@ TEST(LlmProxyConcurrencyIntegrationTest, EnforcesPerModelPerUser429FailOpenOrder
                 const std::string_view path = exchange.uri().path;
                 if (path == kConcurrencyLimitRecordPath) {
                     owner_record_hits.fetch_add(1, std::memory_order_relaxed);
+                    // Internal peers always receive the CAT ids plus the inbound traceparent.
                     if (!exchange.request_headers().get("hi-trace-id").empty() &&
-                        !exchange.request_headers().get("hi-span-id").empty()) {
+                        !exchange.request_headers().get("hi-span-id").empty() &&
+                        exchange.request_headers().get("traceparent") ==
+                                "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01") {
                         owner_cat_header_hits.fetch_add(1, std::memory_order_relaxed);
                     }
                     ConcurrencyLimitHttpHandler handler(owner_service);
@@ -1448,7 +1452,7 @@ TEST(LlmProxyConcurrencyIntegrationTest, EnforcesPerModelPerUser429FailOpenOrder
                                                                           });
     fiber::dns::SharedDnsCache2 dns_cache;
     ProviderConnectionManager provider_connections(entry_group, dns_cache, shared_pool);
-    ProviderHttpClient provider_client(provider_connections);
+    ProviderHttpClient provider_client(provider_connections, /*propagate_trace_headers=*/false);
     ProviderRuntimeRegistry provider_runtime;
     AiServerMetrics metrics(entry_group);
 

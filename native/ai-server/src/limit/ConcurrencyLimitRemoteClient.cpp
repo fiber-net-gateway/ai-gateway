@@ -65,8 +65,7 @@ async::Task<void> ConcurrencyLimitRemoteClient::shutdown() noexcept {
 
 async::Task<std::expected<ConcurrencyRecordResult, ConcurrencyError>>
 ConcurrencyLimitRemoteClient::record(const RateLimitNode &owner, const ConcurrencyRemoteRecordRequest &request,
-                                     const cat::MessageTraceContext *cat_context,
-                                     std::string_view trace_state) noexcept {
+                                     const cat::MessageTraceContext *cat_context, const W3cTraceContext &w3c) noexcept {
     if (!initialized_ || pool_ == nullptr) {
         co_return std::unexpected(make_error(ConcurrencyErrorCode::Stopping));
     }
@@ -83,7 +82,7 @@ ConcurrencyLimitRemoteClient::record(const RateLimitNode &owner, const Concurren
     }
     auto response = co_await post_internal_peer_json(*pool_, owner, kConcurrencyLimitRecordPath, *encoded,
                                                      options_.record_timeout, kMaxConcurrencyLimitHttpBodyBytes,
-                                                     cat_context, trace_state);
+                                                     cat_context, w3c);
     if (!response) {
         co_return std::unexpected(make_error(ConcurrencyErrorCode::OwnerRequestFailed));
     }
@@ -105,7 +104,7 @@ ConcurrencyLimitRemoteClient::record(const RateLimitNode &owner, const Concurren
 
 async::Task<std::expected<ConcurrencySyncResult, ConcurrencyError>>
 ConcurrencyLimitRemoteClient::sync(const RateLimitNode &owner, const ConcurrencyRemoteSyncRequest &request,
-                                   const cat::MessageTraceContext *cat_context, std::string_view trace_state) noexcept {
+                                   const cat::MessageTraceContext *cat_context, const W3cTraceContext &w3c) noexcept {
     if (!initialized_ || pool_ == nullptr) {
         co_return std::unexpected(make_error(ConcurrencyErrorCode::Stopping));
     }
@@ -121,7 +120,7 @@ ConcurrencyLimitRemoteClient::sync(const RateLimitNode &owner, const Concurrency
     }
     auto response =
             co_await post_internal_peer_json(*pool_, owner, kConcurrencyLimitSyncPath, *encoded, options_.sync_timeout,
-                                             kMaxConcurrencyLimitHttpBodyBytes, cat_context, trace_state);
+                                             kMaxConcurrencyLimitHttpBodyBytes, cat_context, w3c);
     if (!response) {
         co_return std::unexpected(make_error(ConcurrencyErrorCode::OwnerRequestFailed));
     }

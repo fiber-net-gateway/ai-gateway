@@ -168,7 +168,7 @@ TEST(LlmProxyIntegrationTest, DnsTimeoutWithoutFallbackReturnsCurrentTransportEr
     (void) ::close(dns_fd);
 }
 
-TEST(LlmProxyIntegrationTest, PropagatesCatContextToRemoteLimiterAndEveryProviderAttempt) {
+TEST(LlmProxyIntegrationTest, PropagatesCatContextToRemoteLimiterOnlyWhenProviderPropagationIsOff) {
     FixtureHarness fixture(
             {
                     MockReply{
@@ -195,12 +195,17 @@ TEST(LlmProxyIntegrationTest, PropagatesCatContextToRemoteLimiterAndEveryProvide
     EXPECT_TRUE(auth_error.complete);
     EXPECT_EQ(auth_error.trace_id, "auth-error-root");
 
+    // Default: Provider attempts carry no CAT or W3C trace headers, so the gateway's CAT
+    // domain, its IPv4 and the calling application's trace identity stay internal. The
+    // provider-side RemoteCall event is still recorded in the CAT tree.
+    const std::string trace_parent = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01";
     const RawHttpResponse response = post_json(fixture.entry_port(), token, R"({"model":"logical","stream":false})",
                                                ClientCatHeaders{
                                                        .trace_id = "upstream-root",
                                                        .parent_span_id = "upstream-parent",
                                                        .span_id = "upstream-span",
                                                        .trace_state = "tenant=blue",
+                                                       .trace_parent = trace_parent,
                                                });
 
     EXPECT_EQ(response.system_error, 0);
@@ -210,14 +215,15 @@ TEST(LlmProxyIntegrationTest, PropagatesCatContextToRemoteLimiterAndEveryProvide
     const auto providers = fixture.observed();
     ASSERT_EQ(providers.size(), 2U);
     for (const ObservedProviderRequest &provider: providers) {
-        EXPECT_EQ(provider.trace_id, "upstream-root");
-        EXPECT_EQ(provider.parent_span_id, "upstream-span");
-        EXPECT_FALSE(provider.span_id.empty());
-        EXPECT_EQ(provider.trace_state, "tenant=blue");
+        EXPECT_TRUE(provider.trace_id.empty()) << provider.trace_id;
+        EXPECT_TRUE(provider.parent_span_id.empty()) << provider.parent_span_id;
+        EXPECT_TRUE(provider.span_id.empty()) << provider.span_id;
+        EXPECT_TRUE(provider.trace_state.empty()) << provider.trace_state;
+        EXPECT_TRUE(provider.trace_parent.empty()) << provider.trace_parent;
     }
-    EXPECT_NE(providers[0].span_id, providers[1].span_id);
     EXPECT_TRUE(fixture.wait_for_cat_frame("LLM.Provider", "RemoteCall"));
 
+    // Internal rate-limit peers always receive the CAT ids plus the W3C pair.
     ASSERT_TRUE(fixture.wait_for_rate_limit_requests(2));
     const auto rate_limits = fixture.observed_rate_limits();
     ASSERT_GE(rate_limits.size(), 2U);
@@ -228,8 +234,7 @@ TEST(LlmProxyIntegrationTest, PropagatesCatContextToRemoteLimiterAndEveryProvide
         EXPECT_EQ(rate_limit.parent_span_id, "upstream-span");
         EXPECT_FALSE(rate_limit.span_id.empty());
         EXPECT_EQ(rate_limit.trace_state, "tenant=blue");
-        EXPECT_NE(rate_limit.span_id, providers[0].span_id);
-        EXPECT_NE(rate_limit.span_id, providers[1].span_id);
+        EXPECT_EQ(rate_limit.trace_parent, trace_parent);
     }
     EXPECT_NE(rate_limits[0].span_id, rate_limits[1].span_id);
 
@@ -240,6 +245,61 @@ TEST(LlmProxyIntegrationTest, PropagatesCatContextToRemoteLimiterAndEveryProvide
     EXPECT_EQ(internal_error.status, 400);
     EXPECT_TRUE(internal_error.complete);
     EXPECT_EQ(internal_error.trace_id, "internal-error-root");
+}
+
+TEST(LlmProxyIntegrationTest, PropagatesCatContextToEveryProviderAttemptWhenEnabled) {
+    FixtureHarness fixture(
+            {
+                    MockReply{
+                            .status = 401,
+                            .body = R"({"error":{"type":"authentication_error","code":"invalid_api_key"}})",
+                    },
+                    MockReply{
+                            .status = 200,
+                            .body = R"({"id":"ok","usage":{"prompt_tokens":2,"completion_tokens":3,"total_tokens":5}})",
+                    },
+            },
+            false, false, fiber::ai_server::kDefaultLlmAuditMaxRecordBytes, true, {}, false, true,
+            SensitiveFixtureOptions{}, /*provider_trace_headers=*/true);
+    ASSERT_TRUE(fixture.valid());
+    const std::string token = issue_token();
+    ASSERT_FALSE(token.empty());
+
+    const RawHttpResponse response = post_json(fixture.entry_port(), token, R"({"model":"logical","stream":false})",
+                                               ClientCatHeaders{
+                                                       .trace_id = "upstream-root",
+                                                       .parent_span_id = "upstream-parent",
+                                                       .span_id = "upstream-span",
+                                                       .trace_state = "tenant=blue",
+                                                       .trace_parent = "00-4bf92f3577b34da6a3ce929d0e0e4736-"
+                                                                       "00f067aa0ba902b7-01",
+                                               });
+
+    EXPECT_EQ(response.system_error, 0);
+    EXPECT_EQ(response.status, 200);
+    EXPECT_EQ(response.trace_id, "upstream-root");
+    const auto providers = fixture.observed();
+    ASSERT_EQ(providers.size(), 2U);
+    for (const ObservedProviderRequest &provider: providers) {
+        EXPECT_EQ(provider.trace_id, "upstream-root");
+        EXPECT_EQ(provider.parent_span_id, "upstream-span");
+        EXPECT_FALSE(provider.span_id.empty());
+        EXPECT_EQ(provider.trace_state, "tenant=blue");
+        EXPECT_EQ(provider.trace_parent, "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01");
+    }
+    EXPECT_NE(providers[0].span_id, providers[1].span_id);
+    EXPECT_TRUE(fixture.wait_for_cat_frame("LLM.Provider", "RemoteCall"));
+
+    ASSERT_TRUE(fixture.wait_for_rate_limit_requests(2));
+    const auto rate_limits = fixture.observed_rate_limits();
+    ASSERT_GE(rate_limits.size(), 2U);
+    for (const ObservedRateLimitRequest &rate_limit: rate_limits) {
+        EXPECT_EQ(rate_limit.trace_id, "upstream-root");
+        EXPECT_EQ(rate_limit.trace_state, "tenant=blue");
+        EXPECT_EQ(rate_limit.trace_parent, "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01");
+        EXPECT_NE(rate_limit.span_id, providers[0].span_id);
+        EXPECT_NE(rate_limit.span_id, providers[1].span_id);
+    }
 }
 
 TEST(LlmProxyIntegrationTest, WeightedRendezvousRetryExcludesFailedServiceInstance) {

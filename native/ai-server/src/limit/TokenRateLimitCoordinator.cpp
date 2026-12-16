@@ -192,16 +192,17 @@ TokenRateLimitCoordinator::check(std::string_view user_id, const CompiledModelRo
                 remote_context.emplace(std::move(*created));
             }
         }
-        auto response = co_await remote_client_->check(*owner,
-                                                       RateLimitCheckRequest{
-                                                               .user_id = user_id,
-                                                               .model_name = model_name,
-                                                               .rule_revision = rule.revision,
-                                                               .window_duration_millis = rule.window_duration_millis,
-                                                               .max_tokens_per_window = rule.max_tokens_per_window,
-                                                       },
-                                                       remote_context ? &*remote_context : nullptr,
-                                                       cat_request ? cat_request->trace_state() : std::string_view{});
+        auto response =
+                co_await remote_client_->check(*owner,
+                                               RateLimitCheckRequest{
+                                                       .user_id = user_id,
+                                                       .model_name = model_name,
+                                                       .rule_revision = rule.revision,
+                                                       .window_duration_millis = rule.window_duration_millis,
+                                                       .max_tokens_per_window = rule.max_tokens_per_window,
+                                               },
+                                               remote_context ? &*remote_context : nullptr,
+                                               cat_request ? cat_request->w3c_trace_context() : W3cTraceContext{});
         if (!response) {
             complete_cat_record(remote_transaction ? &*remote_transaction : nullptr, "error", false,
                                 "owner_request_failed");
@@ -269,13 +270,13 @@ void TokenRateLimitCoordinator::settle(RateLimitNode owner, std::string_view use
     }
     std::unique_ptr<mem::BufPool> remote_context_pool(new (std::nothrow) mem::BufPool);
     std::optional<cat::MessageTraceContext> remote_context;
-    std::string trace_state;
+    std::optional<W3cTraceContext> w3c;
     if (cat_request && remote_context_pool) {
         auto created = cat_request->create_remote_context(*remote_context_pool,
                                                           remote_transaction ? &*remote_transaction : nullptr);
         if (created) {
             remote_context.emplace(std::move(*created));
-            trace_state.assign(cat_request->trace_state());
+            w3c = copy_w3c_trace_context(cat_request->w3c_trace_context(), *remote_context_pool);
         }
     }
     // CAT traces and transactions are bound to the request EventLoop and pool. The remote settle is detached, so
@@ -285,9 +286,9 @@ void TokenRateLimitCoordinator::settle(RateLimitNode owner, std::string_view use
     remote_settles_.add();
     async::spawn([this, owner = std::move(owner), user_id = std::string(user_id), model_name = std::string(model_name),
                   ticket, tokens, count_usage, completion, cat_context_pool = std::move(remote_context_pool),
-                  cat_context = std::move(remote_context), trace_state = std::move(trace_state)]() mutable {
+                  cat_context = std::move(remote_context), w3c = std::move(w3c)]() mutable {
         return settle_remote(std::move(owner), std::move(user_id), std::move(model_name), ticket, tokens, count_usage,
-                             completion, std::move(cat_context_pool), std::move(cat_context), std::move(trace_state));
+                             completion, std::move(cat_context_pool), std::move(cat_context), std::move(w3c));
     });
 }
 
@@ -310,7 +311,7 @@ TokenRateLimitCoordinator::settle_remote_and_wait(const RateLimitNode &owner, st
                                                   std::string_view model_name, TokenRateLimitTicket ticket,
                                                   std::int64_t tokens, bool count_usage,
                                                   const cat::MessageTraceContext *cat_context,
-                                                  std::string_view trace_state) noexcept {
+                                                  const W3cTraceContext &w3c) noexcept {
     FIBER_ASSERT(!owner.local);
     auto response =
             co_await remote_client_->settle(owner,
@@ -326,7 +327,7 @@ TokenRateLimitCoordinator::settle_remote_and_wait(const RateLimitNode &owner, st
                                                     .tokens = tokens,
                                                     .count_usage = count_usage,
                                             },
-                                            cat_context, trace_state);
+                                            cat_context, w3c);
     if (!response) {
         co_return std::unexpected(
                 coordinator_error(RateLimitCoordinatorErrorCode::OwnerRequestFailed, response.error()));
@@ -340,10 +341,11 @@ async::DetachedTask TokenRateLimitCoordinator::settle_remote(RateLimitNode owner
                                                              RateLimitSettleCompletion completion,
                                                              std::unique_ptr<mem::BufPool> cat_context_pool,
                                                              std::optional<cat::MessageTraceContext> cat_context,
-                                                             std::string trace_state) noexcept {
+                                                             std::optional<W3cTraceContext> w3c) noexcept {
     FIBER_ASSERT(!owner.local);
-    auto result = co_await settle_remote_and_wait(owner, user_id, model_name, ticket, tokens, count_usage,
-                                                  cat_context ? &*cat_context : nullptr, trace_state);
+    auto result =
+            co_await settle_remote_and_wait(owner, user_id, model_name, ticket, tokens, count_usage,
+                                            cat_context ? &*cat_context : nullptr, w3c ? *w3c : W3cTraceContext{});
     (void) cat_context_pool;
     RateLimitSettleOutcome outcome = RateLimitSettleOutcome::Applied;
     if (!result) {

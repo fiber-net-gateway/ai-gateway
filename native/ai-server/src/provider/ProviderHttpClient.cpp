@@ -137,7 +137,7 @@ bool append_chain(mem::IoBuf &buffer, mem::IoBufChain &chunk, std::size_t max_by
 common::IoResult<void> build_request_headers(const ProviderConnectionLease &connection,
                                              const ResolvedProviderAttempt &attempt, bool stream,
                                              http::HttpHeaders &headers, const cat::MessageTraceContext *cat_context,
-                                             std::string_view trace_state) noexcept {
+                                             const W3cTraceContext &w3c) noexcept {
     if (!headers.set("Host", connection.host_header) || !headers.set_view("Content-Type", "application/json") ||
         !headers.set_view("Accept", stream ? "text/event-stream" : "application/json")) {
         return std::unexpected(common::IoErr::NoMem);
@@ -160,7 +160,7 @@ common::IoResult<void> build_request_headers(const ProviderConnectionLease &conn
             return std::unexpected(common::IoErr::NoMem);
         }
     }
-    (void) inject_cat_headers(headers, cat_context, trace_state);
+    (void) inject_cat_headers(headers, cat_context, w3c);
     return {};
 }
 
@@ -205,9 +205,9 @@ async::Task<std::expected<BufferedProviderResponse, ProviderHttpError>>
 ProviderHttpClient::execute_buffered(const ResolvedProviderAttempt &attempt, bool stream, mem::IoBufChain request_body,
                                      mem::BufPool &request_pool, std::size_t max_response_bytes,
                                      ProviderServiceSelection service_selection, cat::Transaction &cat_transaction,
-                                     std::string_view trace_state) noexcept {
+                                     const W3cTraceContext &w3c) noexcept {
     auto started = co_await start(attempt, stream, std::move(request_body), request_pool, service_selection,
-                                  cat_transaction, trace_state);
+                                  cat_transaction, w3c);
     if (!started) {
         co_return std::unexpected(started.error());
     }
@@ -255,7 +255,7 @@ ProviderHttpClient::execute_buffered(const ResolvedProviderAttempt &attempt, boo
 async::Task<std::expected<ProviderHttpResponseStream, ProviderHttpError>>
 ProviderHttpClient::start(const ResolvedProviderAttempt &attempt, bool stream, mem::IoBufChain request_body,
                           mem::BufPool &request_pool, ProviderServiceSelection service_selection,
-                          cat::Transaction &cat_transaction, std::string_view trace_state) noexcept {
+                          cat::Transaction &cat_transaction, const W3cTraceContext &w3c) noexcept {
     auto acquired = co_await connections_->acquire(attempt, kConnectTimeout, service_selection);
     if (!acquired) {
         co_return std::unexpected(error(http_error_code(acquired.error().code), acquired.error().io_error,
@@ -268,6 +268,8 @@ ProviderHttpClient::start(const ResolvedProviderAttempt &attempt, bool stream, m
     if (remote_context) {
         add_remote_call(cat_transaction, *remote_context);
     }
+    // The trace ids and the W3C pair only leave the gateway when Provider propagation is on.
+    const bool propagate = propagate_trace_headers_ && remote_context.has_value();
 
     auto upstream = std::unique_ptr<http::ClientHttp1Exchange>(
             new (std::nothrow) http::ClientHttp1Exchange(*connection.connection, request_pool));
@@ -276,8 +278,9 @@ ProviderHttpClient::start(const ResolvedProviderAttempt &attempt, bool stream, m
                 error(ProviderHttpErrorCode::Connect, common::IoErr::NoMem, "failed to allocate provider exchange"));
     }
     http::HttpHeaders request_headers(request_pool);
-    auto built_headers = build_request_headers(connection, attempt, stream, request_headers,
-                                               remote_context ? &*remote_context : nullptr, trace_state);
+    auto built_headers =
+            build_request_headers(connection, attempt, stream, request_headers, propagate ? &*remote_context : nullptr,
+                                  propagate ? w3c : W3cTraceContext{});
     if (!built_headers) {
         co_return std::unexpected(error(ProviderHttpErrorCode::SendHeader, built_headers.error(),
                                         "failed to build provider request headers"));

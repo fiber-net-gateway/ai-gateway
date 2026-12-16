@@ -12,6 +12,8 @@
 #include <fiber/common/NonCopyable.h>
 #include <fiber/common/NonMovable.h>
 
+#include "W3cTraceContext.h"
+
 namespace fiber::cat {
 class CatClient;
 }
@@ -27,13 +29,17 @@ class HttpHeaders;
 
 namespace fiber::ai_server {
 
-inline constexpr std::size_t kMaxAiServerTraceStateBytes = 512;
 inline constexpr std::size_t kMaxAiServerCatUserAgentBytes = 1024;
 
 [[nodiscard]] cat::MessageTraceContext read_cat_trace_context(const http::HttpHeaders &headers) noexcept;
 
 [[nodiscard]] bool inject_cat_headers(http::HttpHeaders &headers, const cat::MessageTraceContext *context,
-                                      std::string_view trace_state = {}) noexcept;
+                                      const W3cTraceContext &w3c = {}) noexcept;
+
+// Copies both views into `pool` so a detached remote call can keep using them after the
+// request arena is gone. Returns nullopt when the pool allocation fails.
+[[nodiscard]] std::optional<W3cTraceContext> copy_w3c_trace_context(const W3cTraceContext &source,
+                                                                    mem::BufPool &pool) noexcept;
 
 class AiServerCatRequest final : public common::NonCopyable, public common::NonMovable {
 public:
@@ -42,7 +48,10 @@ public:
 
     [[nodiscard]] cat::Transaction *root_transaction() noexcept { return root_ && root_->valid() ? &*root_ : nullptr; }
     [[nodiscard]] std::string_view request_id() const noexcept;
-    [[nodiscard]] std::string_view trace_state() const noexcept { return trace_state_; }
+    // Views into the inbound request headers; valid for the lifetime of the exchange.
+    [[nodiscard]] W3cTraceContext w3c_trace_context() const noexcept {
+        return {.trace_parent = trace_parent_, .trace_state = trace_state_};
+    }
     void set_model_failed(bool failed) noexcept { model_failed_ = failed; }
     void inject_response_header(http::HttpHeaders &headers) const noexcept;
     cat::RecordError add_root_data(std::string_view key, std::string_view value) noexcept;
@@ -61,6 +70,7 @@ private:
     http::HttpExchange *exchange_ = nullptr;
     std::optional<cat::Transaction> root_;
     std::optional<cat::MessageTraceContext> context_;
+    std::string_view trace_parent_;
     std::string_view trace_state_;
     std::string_view user_agent_;
     bool model_failed_ = false;

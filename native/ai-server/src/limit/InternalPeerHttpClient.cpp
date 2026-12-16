@@ -55,7 +55,7 @@ async::Task<std::expected<InternalPeerHttpResponse, InternalPeerHttpError>>
 post_internal_peer_json(http::StealableHttp1ConnectionPoolSet &pool, const RateLimitNode &node, std::string_view path,
                         std::string_view request_body, std::chrono::milliseconds timeout,
                         std::size_t max_response_bytes, const cat::MessageTraceContext *cat_context,
-                        std::string_view trace_state) noexcept {
+                        const W3cTraceContext &w3c) noexcept {
     net::IpAddress ip;
     if (node.port == 0 || !net::IpAddress::parse(node.host, ip) || !ip.is_v4() || ip.is_unspecified()) {
         co_return std::unexpected(make_error(InternalPeerHttpErrorCode::InvalidNode, common::IoErr::Invalid));
@@ -91,7 +91,7 @@ post_internal_peer_json(http::StealableHttp1ConnectionPoolSet &pool, const RateL
     headers.set("Host", host);
     headers.set_view("Content-Type", "application/json");
     headers.set_view("Accept", "application/json");
-    (void) inject_cat_headers(headers, cat_context, trace_state);
+    (void) inject_cat_headers(headers, cat_context, w3c);
     http::Http1RequestHead head{
             .method = http::HttpMethod::Post,
             .target = path,

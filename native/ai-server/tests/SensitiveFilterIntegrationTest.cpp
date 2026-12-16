@@ -88,9 +88,11 @@ TEST(SensitiveFilterIntegrationTest, DetectorCallPropagatesCatTraceContext) {
     ASSERT_FALSE(token.empty());
 
     // Inbound CAT context must reach the detector as HI-TRACE-ID (inbound root),
-    // HI-SPAN-ID-PARENT (inbound span) and a fresh HI-SPAN-ID per call, with
-    // tracestate passed through — the same propagation contract as provider and
-    // rate-limit remotes.
+    // HI-SPAN-ID-PARENT (inbound span) and a fresh HI-SPAN-ID per call, with the
+    // W3C pair (traceparent, tracestate) passed through unchanged — the same
+    // propagation contract as the rate-limit remotes. The provider call in this
+    // fixture leaves CAT propagation off and is asserted separately.
+    const std::string trace_parent = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01";
     const RawHttpResponse response =
             post_json(fixture.entry_port(), token,
                       R"({"model":"logical","stream":false,"messages":[{"role":"user","content":"hello"}]})",
@@ -99,6 +101,7 @@ TEST(SensitiveFilterIntegrationTest, DetectorCallPropagatesCatTraceContext) {
                               .parent_span_id = "detector-parent",
                               .span_id = "detector-span",
                               .trace_state = "tenant=blue",
+                              .trace_parent = trace_parent,
                       });
     ASSERT_EQ(response.system_error, 0);
     EXPECT_EQ(response.status, 200);
@@ -112,6 +115,7 @@ TEST(SensitiveFilterIntegrationTest, DetectorCallPropagatesCatTraceContext) {
     EXPECT_FALSE(detector[0].span_id.empty());
     EXPECT_NE(detector[0].span_id, "detector-span");
     EXPECT_EQ(detector[0].trace_state, "tenant=blue");
+    EXPECT_EQ(detector[0].trace_parent, trace_parent);
 
     // The outbound call is linked to the LLM.Sensitive transaction by a
     // RemoteCall event carrying the propagated message id.

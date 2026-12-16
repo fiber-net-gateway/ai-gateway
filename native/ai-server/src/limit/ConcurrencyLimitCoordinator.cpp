@@ -212,7 +212,7 @@ void ConcurrencyLimitCoordinator::schedule_sync(ConcurrencySyncAction action,
                                                 std::optional<RateLimitNode> fallback_owner,
                                                 std::unique_ptr<mem::BufPool> cat_context_pool,
                                                 std::optional<cat::MessageTraceContext> cat_context,
-                                                std::string trace_state) noexcept {
+                                                std::optional<W3cTraceContext> w3c) noexcept {
     if (!initialized_ || stopping_.load(std::memory_order_acquire)) {
         return;
     }
@@ -220,22 +220,22 @@ void ConcurrencyLimitCoordinator::schedule_sync(ConcurrencySyncAction action,
     async::spawn(service_->primary_loop(),
                  [this, action = std::move(action), fallback_owner = std::move(fallback_owner),
                   cat_context_pool = std::move(cat_context_pool), cat_context = std::move(cat_context),
-                  trace_state = std::move(trace_state)]() mutable {
+                  w3c = std::move(w3c)]() mutable {
                      return run_detached_sync(std::move(action), std::move(fallback_owner), std::move(cat_context_pool),
-                                              std::move(cat_context), std::move(trace_state));
+                                              std::move(cat_context), std::move(w3c));
                  });
 }
 
 async::DetachedTask ConcurrencyLimitCoordinator::run_detached_release(
         std::string key, RateLimitNode original_owner, std::unique_ptr<mem::BufPool> cat_context_pool,
-        std::optional<cat::MessageTraceContext> cat_context, std::string trace_state) noexcept {
+        std::optional<cat::MessageTraceContext> cat_context, std::optional<W3cTraceContext> w3c) noexcept {
     const auto current_owner = ring_->locate_key(key);
     const bool is_local_owner = current_owner && current_owner->local;
     auto action = co_await service_->release_local(
             key, is_local_owner, current_owner ? std::string_view(current_owner->node_id) : std::string_view{});
     if (action) {
         (void) co_await run_sync_chain(std::move(*action), std::move(original_owner),
-                                       cat_context ? &*cat_context : nullptr, trace_state);
+                                       cat_context ? &*cat_context : nullptr, w3c ? *w3c : W3cTraceContext{});
     }
     (void) cat_context_pool;
     remote_syncs_.done();
@@ -245,9 +245,9 @@ async::DetachedTask ConcurrencyLimitCoordinator::run_detached_sync(ConcurrencySy
                                                                    std::optional<RateLimitNode> fallback_owner,
                                                                    std::unique_ptr<mem::BufPool> cat_context_pool,
                                                                    std::optional<cat::MessageTraceContext> cat_context,
-                                                                   std::string trace_state) noexcept {
+                                                                   std::optional<W3cTraceContext> w3c) noexcept {
     (void) co_await run_sync_chain(std::move(action), std::move(fallback_owner), cat_context ? &*cat_context : nullptr,
-                                   trace_state);
+                                   w3c ? *w3c : W3cTraceContext{});
     (void) cat_context_pool;
     remote_syncs_.done();
 }
@@ -255,7 +255,7 @@ async::DetachedTask ConcurrencyLimitCoordinator::run_detached_sync(ConcurrencySy
 async::Task<std::expected<ConcurrencySyncResult, ConcurrencyError>>
 ConcurrencyLimitCoordinator::send_sync_with_retries(const RateLimitNode &owner, const ConcurrencySyncAction &action,
                                                     const cat::MessageTraceContext *cat_context,
-                                                    std::string_view trace_state) noexcept {
+                                                    const W3cTraceContext &w3c) noexcept {
     if (transport_ == nullptr || owner.local) {
         co_return std::unexpected(ConcurrencyError{.code = ConcurrencyErrorCode::OwnerRequestFailed});
     }
@@ -276,7 +276,7 @@ ConcurrencyLimitCoordinator::send_sync_with_retries(const RateLimitNode &owner, 
                                                           .seq = action.seq,
                                                           .count = action.count,
                                                   },
-                                                  cat_context, trace_state);
+                                                  cat_context, w3c);
         if (response) {
             co_return *response;
         }
@@ -305,14 +305,14 @@ ConcurrencyLimitCoordinator::send_sync_with_retries(const RateLimitNode &owner, 
 async::Task<std::expected<ConcurrencySyncResult, ConcurrencyError>>
 ConcurrencyLimitCoordinator::run_sync_chain(ConcurrencySyncAction action, std::optional<RateLimitNode> fallback_owner,
                                             const cat::MessageTraceContext *cat_context,
-                                            std::string_view trace_state) noexcept {
+                                            const W3cTraceContext &w3c) noexcept {
     std::expected<ConcurrencySyncResult, ConcurrencyError> last_result =
             std::unexpected(ConcurrencyError{.code = ConcurrencyErrorCode::OwnerRequestFailed});
     for (;;) {
         const auto target = resolve_node(action.owner_node_id, fallback_owner);
         bool succeeded = false;
         if (target && !target->local) {
-            last_result = co_await send_sync_with_retries(*target, action, cat_context, trace_state);
+            last_result = co_await send_sync_with_retries(*target, action, cat_context, w3c);
             succeeded = last_result.has_value();
         } else if (target && target->local) {
             last_result = ConcurrencySyncResult{.applied = true, .stale = false, .current_total = 0};
@@ -484,7 +484,7 @@ ConcurrencyLimitCoordinator::acquire(std::string_view key, std::uint64_t max_con
                                                       .max_concurrency = max_concurrency,
                                               },
                                               remote_context ? &*remote_context : nullptr,
-                                              cat_request ? cat_request->trace_state() : std::string_view{});
+                                              cat_request ? cat_request->w3c_trace_context() : W3cTraceContext{});
     if (!remote) {
         const RemoteAcquireOutcome rollback_outcome = (remote.error().code == ConcurrencyErrorCode::CapacityExceeded ||
                                                        remote.error().code == ConcurrencyErrorCode::InvalidRequest)
@@ -565,14 +565,14 @@ void ConcurrencyLimitCoordinator::release_async(ConcurrencyPermit &&permit, AiSe
 
     std::unique_ptr<mem::BufPool> remote_context_pool;
     std::optional<cat::MessageTraceContext> remote_context;
-    std::string trace_state;
+    std::optional<W3cTraceContext> w3c;
     if (!original_owner.local && cat_request) {
         remote_context_pool.reset(new (std::nothrow) mem::BufPool);
         if (remote_context_pool) {
             auto created = cat_request->create_remote_context(*remote_context_pool, remote_tx ? &*remote_tx : nullptr);
             if (created) {
                 remote_context.emplace(std::move(*created));
-                trace_state.assign(cat_request->trace_state());
+                w3c = copy_w3c_trace_context(cat_request->w3c_trace_context(), *remote_context_pool);
             }
         }
     }
@@ -586,9 +586,9 @@ void ConcurrencyLimitCoordinator::release_async(ConcurrencyPermit &&permit, AiSe
     async::spawn(service_->primary_loop(), [this, key = std::move(key), original_owner = std::move(original_owner),
                                             remote_context_pool = std::move(remote_context_pool),
                                             remote_context = std::move(remote_context),
-                                            trace_state = std::move(trace_state)]() mutable {
+                                            w3c = std::move(w3c)]() mutable {
         return run_detached_release(std::move(key), std::move(original_owner), std::move(remote_context_pool),
-                                    std::move(remote_context), std::move(trace_state));
+                                    std::move(remote_context), std::move(w3c));
     });
 }
 
@@ -612,7 +612,7 @@ async::Task<void> ConcurrencyLimitCoordinator::release(ConcurrencyPermit &&permi
     std::optional<cat::Transaction> remote_tx;
     std::unique_ptr<mem::BufPool> remote_context_pool;
     std::optional<cat::MessageTraceContext> remote_context;
-    std::string trace_state;
+    std::optional<W3cTraceContext> w3c;
     const auto target = resolve_node(action->owner_node_id, original_owner);
     if (target && !target->local && cat_request) {
         remote_tx = start_concurrency_transaction(cat_request, "ConcurrencyLimit.Sync", "remote");
@@ -625,7 +625,7 @@ async::Task<void> ConcurrencyLimitCoordinator::release(ConcurrencyPermit &&permi
             auto created = cat_request->create_remote_context(*remote_context_pool, remote_tx ? &*remote_tx : nullptr);
             if (created) {
                 remote_context.emplace(std::move(*created));
-                trace_state.assign(cat_request->trace_state());
+                w3c = copy_w3c_trace_context(cat_request->w3c_trace_context(), *remote_context_pool);
             }
         }
         if (remote_tx) {
@@ -635,7 +635,7 @@ async::Task<void> ConcurrencyLimitCoordinator::release(ConcurrencyPermit &&permi
         }
     }
     schedule_sync(std::move(*action), original_owner, std::move(remote_context_pool), std::move(remote_context),
-                  std::move(trace_state));
+                  std::move(w3c));
 }
 
 async::Task<void> ConcurrencyLimitCoordinator::release_and_wait(ConcurrencyPermit &&permit,
@@ -668,7 +668,7 @@ async::Task<void> ConcurrencyLimitCoordinator::release_and_wait(ConcurrencyPermi
         }
         auto sync_result =
                 co_await run_sync_chain(std::move(*action), original_owner, remote_context ? &*remote_context : nullptr,
-                                        cat_request ? cat_request->trace_state() : std::string_view{});
+                                        cat_request ? cat_request->w3c_trace_context() : W3cTraceContext{});
         if (remote_tx) {
             if (sync_result) {
                 add_cat_integer(&*remote_tx, "total", sync_result->current_total);

@@ -2792,7 +2792,7 @@ async::Task<void> LlmRequestHandler::handle(http::HttpExchange &exchange, LlmWir
                 verdict = co_await sensitive_detector_->detect(
                         extraction, meta, exchange.pool(),
                         sensitive_remote_context ? &*sensitive_remote_context : nullptr,
-                        cat_request ? cat_request->trace_state() : std::string_view{});
+                        cat_request ? cat_request->w3c_trace_context() : W3cTraceContext{});
                 sensitive_detect_duration = std::chrono::duration_cast<std::chrono::microseconds>(
                         event::EventLoop::current().now() - sensitive_started);
                 metrics_->sensitive_filter_latency(protocol, sensitive_detect_duration);
@@ -2959,7 +2959,7 @@ async::Task<void> LlmRequestHandler::handle(http::HttpExchange &exchange, LlmWir
         if (stream) {
             auto started = co_await provider_client_->start(
                     attempt, true, std::move(*rewritten), exchange.pool(), service_selection, provider_cat_transaction,
-                    cat_request ? cat_request->trace_state() : std::string_view{});
+                    cat_request ? cat_request->w3c_trace_context() : W3cTraceContext{});
             if (!started) {
                 service_instances.exclude(started.error().failed_service_peer_id);
                 metrics_->provider_failure(protocol);
@@ -3243,7 +3243,7 @@ async::Task<void> LlmRequestHandler::handle(http::HttpExchange &exchange, LlmWir
 
         auto response = co_await provider_client_->execute_buffered(
                 attempt, false, std::move(*rewritten), exchange.pool(), kMaxProviderResponseBytes, service_selection,
-                provider_cat_transaction, cat_request ? cat_request->trace_state() : std::string_view{});
+                provider_cat_transaction, cat_request ? cat_request->w3c_trace_context() : W3cTraceContext{});
         if (!response) {
             service_instances.exclude(response.error().failed_service_peer_id);
             metrics_->provider_failure(protocol);

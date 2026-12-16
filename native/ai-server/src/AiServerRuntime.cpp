@@ -172,8 +172,8 @@ AiServerRuntime::create(event::EventLoop &accept_loop, event::EventLoop &nacos_l
     auto runtime = std::unique_ptr<AiServerRuntime>(new (std::nothrow) AiServerRuntime(
             accept_loop, nacos_loop, cat_loop, http_workers, config.listen_address(), listen_options,
             config.initial_config_timeout(), config.advertise_address(), config.provider_pool(),
-            std::string(config.service_name()), std::string(config.service_group()), config.nacos_cluster(),
-            std::move(dns), std::move(cat_client),
+            config.cat_provider_trace_headers(), std::string(config.service_name()),
+            std::string(config.service_group()), config.nacos_cluster(), std::move(dns), std::move(cat_client),
 #if AI_SERVER_AUDIT_HTTP
             std::move(audit_sender),
 #endif
@@ -205,8 +205,9 @@ AiServerRuntime::AiServerRuntime(event::EventLoop &accept_loop, event::EventLoop
                                  event::EventLoop &cat_loop, event::EventLoopGroup &http_workers,
                                  net::SocketAddress listen_address, net::ListenOptions listen_options,
                                  std::chrono::milliseconds initial_config_timeout, net::IpAddress advertise_address,
-                                 ProviderPoolOptions provider_pool, std::string service_name, std::string service_group,
-                                 std::string nacos_cluster, RuntimeDns dns, std::unique_ptr<cat::CatClient> cat_client,
+                                 ProviderPoolOptions provider_pool, bool propagate_provider_trace_headers,
+                                 std::string service_name, std::string service_group, std::string nacos_cluster,
+                                 RuntimeDns dns, std::unique_ptr<cat::CatClient> cat_client,
 #if AI_SERVER_AUDIT_HTTP
                                  std::unique_ptr<LlmAuditHttpSender> audit_sender,
 #endif
@@ -233,7 +234,7 @@ AiServerRuntime::AiServerRuntime(event::EventLoop &accept_loop, event::EventLoop
 #else
             nullptr,
 #endif
-            std::move(sensitive_detector_options)),
+            std::move(sensitive_detector_options), propagate_provider_trace_headers),
     rate_limit_membership_(nacos_loop, *naming_service_, server_.rate_limit_ring(), std::move(service_name),
                            std::move(service_group), std::move(nacos_cluster)) {
     FIBER_ASSERT(nacos_client_ != nullptr);

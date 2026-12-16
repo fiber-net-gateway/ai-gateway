@@ -37,6 +37,7 @@ constexpr std::string_view kCatHostnameKey = "CAT_HOSTNAME";
 constexpr std::string_view kCatIpKey = "CAT_IP";
 constexpr std::string_view kCatRouterAddressesKey = "CAT_ROUTER_ADDRESSES";
 constexpr std::string_view kCatCollectorAddressesKey = "CAT_COLLECTOR_ADDRESSES";
+constexpr std::string_view kCatProviderTraceHeadersKey = "CAT_PROVIDER_TRACE_HEADERS";
 constexpr std::string_view kLogConfigPathKey = "AI_SERVER_LOG_CONFIG_PATH";
 constexpr std::string_view kAuditInstanceIdKey = "AI_SERVER_INSTANCE_ID";
 constexpr std::string_view kAuditIngestTokenKey = "AUDIT_INGEST_TOKEN";
@@ -57,7 +58,7 @@ constexpr std::string_view kPoolMaxIdlePerGroupKey = "AI_SERVER_POOL_MAX_IDLE_PE
 constexpr std::string_view kPoolMaxIdleTotalKey = "AI_SERVER_POOL_MAX_IDLE_TOTAL";
 constexpr std::string_view kPoolIdleTimeoutKey = "AI_SERVER_POOL_IDLE_TIMEOUT_MS";
 
-constexpr std::array<std::string_view, 40> kKnownKeys = {
+constexpr std::array<std::string_view, 41> kKnownKeys = {
         kListenAddressKey,
         kListenPortKey,
         kInitialConfigTimeoutKey,
@@ -79,6 +80,7 @@ constexpr std::array<std::string_view, 40> kKnownKeys = {
         kCatIpKey,
         kCatRouterAddressesKey,
         kCatCollectorAddressesKey,
+        kCatProviderTraceHeadersKey,
         kLogConfigPathKey,
         kAuditInstanceIdKey,
         kAuditIngestTokenKey,
@@ -119,6 +121,7 @@ struct FieldLines {
     std::size_t cat_ip = 0;
     std::size_t cat_routers = 0;
     std::size_t cat_collectors = 0;
+    std::size_t cat_provider_trace_headers = 0;
     std::size_t pool_per_group = 0;
     std::size_t pool_total = 0;
 };
@@ -485,7 +488,7 @@ std::expected<void, AiServerConfigError>
 apply_entry(const EnvEntry &entry, net::IpAddress &listen_ip, std::uint16_t &listen_port,
             std::chrono::milliseconds &initial_config_timeout, std::optional<net::IpAddress> &advertise_address,
             std::string &service_name, std::string &service_group, std::string &zone, std::string &cluster,
-            cat::CatClientConfigParams &cat_params, bool &cat_setting_present,
+            cat::CatClientConfigParams &cat_params, bool &cat_setting_present, bool &cat_provider_trace_headers,
             nacos::NacosClientConfigParams &nacos_params, FieldLines &field_lines, std::string &logging_config_path,
             ProviderPoolOptions &pool_options, SensitiveAppSettings &sensitive_app
 #if AI_SERVER_AUDIT_HTTP
@@ -642,6 +645,16 @@ apply_entry(const EnvEntry &entry, net::IpAddress &listen_ip, std::uint16_t &lis
             field_lines.cat_collectors = entry.line;
         }
         cat_setting_present = cat_setting_present || !entry.value.empty();
+        return {};
+    }
+    // A behavior toggle, not a CAT connection setting: it never turns CAT on by itself.
+    if (entry.key == kCatProviderTraceHeadersKey) {
+        if (entry.value != "on" && entry.value != "off") {
+            return std::unexpected(
+                    make_error(AiServerConfigErrorCode::InvalidValue, entry.line, entry.key, "expected on or off"));
+        }
+        cat_provider_trace_headers = entry.value == "on";
+        field_lines.cat_provider_trace_headers = entry.line;
         return {};
     }
     if (entry.key == kLogConfigPathKey) {
@@ -876,8 +889,9 @@ AiServerConfig::AiServerConfig(net::SocketAddress listen_address, nacos::NacosCl
                                std::chrono::milliseconds initial_config_timeout, net::IpAddress advertise_address,
                                std::optional<net::LocalIpv4Selection> detected_local_ipv4, std::string service_name,
                                std::string service_group, std::string zone, std::string cluster,
-                               std::optional<cat::CatClientConfig> cat_config, std::string logging_config_path,
-                               ProviderPoolOptions provider_pool, SensitiveAppSettings sensitive_app
+                               std::optional<cat::CatClientConfig> cat_config, bool cat_provider_trace_headers,
+                               std::string logging_config_path, ProviderPoolOptions provider_pool,
+                               SensitiveAppSettings sensitive_app
 #if AI_SERVER_AUDIT_HTTP
                                ,
                                LlmAuditDeliveryOptions audit_delivery_options
@@ -887,8 +901,9 @@ AiServerConfig::AiServerConfig(net::SocketAddress listen_address, nacos::NacosCl
     initial_config_timeout_(initial_config_timeout), advertise_address_(advertise_address),
     detected_local_ipv4_(std::move(detected_local_ipv4)), service_name_(std::move(service_name)),
     service_group_(std::move(service_group)), zone_(std::move(zone)), cluster_(std::move(cluster)),
-    cat_config_(std::move(cat_config)), logging_config_path_(std::move(logging_config_path)),
-    provider_pool_(provider_pool), sensitive_app_(std::move(sensitive_app))
+    cat_config_(std::move(cat_config)), cat_provider_trace_headers_(cat_provider_trace_headers),
+    logging_config_path_(std::move(logging_config_path)), provider_pool_(provider_pool),
+    sensitive_app_(std::move(sensitive_app))
 #if AI_SERVER_AUDIT_HTTP
     ,
     audit_delivery_options_(std::move(audit_delivery_options))
@@ -955,6 +970,7 @@ std::expected<AiServerConfig, AiServerConfigError> AiServerConfig::load_from_str
             .thread_name = "cat-sender",
     };
     bool cat_setting_present = false;
+    bool cat_provider_trace_headers = false;
     nacos::NacosClientConfigParams nacos_params;
     nacos_params.namespace_id = "public";
     FieldLines field_lines;
@@ -966,14 +982,15 @@ std::expected<AiServerConfig, AiServerConfigError> AiServerConfig::load_from_str
     audit_options.instance_id = "fiber-ai-server";
 #endif
     for (const EnvEntry &entry: *entries) {
-        auto result = apply_entry(entry, listen_ip, listen_port, initial_config_timeout, advertise_address,
-                                  service_name, service_group, zone, cluster, cat_params, cat_setting_present,
-                                  nacos_params, field_lines, logging_config_path, pool_options, sensitive_app
+        auto result =
+                apply_entry(entry, listen_ip, listen_port, initial_config_timeout, advertise_address, service_name,
+                            service_group, zone, cluster, cat_params, cat_setting_present, cat_provider_trace_headers,
+                            nacos_params, field_lines, logging_config_path, pool_options, sensitive_app
 #if AI_SERVER_AUDIT_HTTP
-                                  ,
-                                  audit_options
+                            ,
+                            audit_options
 #endif
-        );
+                );
         if (!result) {
             return std::unexpected(std::move(result.error()));
         }
@@ -992,6 +1009,10 @@ std::expected<AiServerConfig, AiServerConfigError> AiServerConfig::load_from_str
                                           report_per_group ? field_lines.pool_per_group : field_lines.pool_total,
                                           report_per_group ? kPoolMaxIdlePerGroupKey : kPoolMaxIdleTotalKey,
                                           "per-host idle limit must not exceed the total idle limit"));
+    }
+    if (cat_provider_trace_headers && !cat_setting_present) {
+        return std::unexpected(make_error(AiServerConfigErrorCode::InvalidValue, field_lines.cat_provider_trace_headers,
+                                          kCatProviderTraceHeadersKey, "requires CAT to be configured"));
     }
     if (logging_config_path.empty()) {
         return std::unexpected(make_error(AiServerConfigErrorCode::MissingRequiredKey, 0, kLogConfigPathKey,
@@ -1033,9 +1054,10 @@ std::expected<AiServerConfig, AiServerConfigError> AiServerConfig::load_from_str
     return AiServerConfig(net::SocketAddress(listen_ip, listen_port), std::move(*nacos_config), initial_config_timeout,
                           *advertise_address, std::move(detected_local_ipv4), std::move(service_name),
                           std::move(service_group), std::move(zone), std::move(cluster), std::move(cat_config),
-                          std::move(logging_config_path), pool_options, std::move(sensitive_app)
+                          cat_provider_trace_headers, std::move(logging_config_path), pool_options,
+                          std::move(sensitive_app)
 #if AI_SERVER_AUDIT_HTTP
-                                                                                ,
+                                  ,
                           std::move(audit_options)
 #endif
     );

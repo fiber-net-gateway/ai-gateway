@@ -79,6 +79,11 @@ public:
     [[nodiscard]] std::string_view cluster() const noexcept { return cluster_; }
     [[nodiscard]] std::string nacos_cluster() const;
     [[nodiscard]] const std::optional<cat::CatClientConfig> &cat_config() const noexcept { return cat_config_; }
+    // Whether CAT/W3C trace headers are propagated to Provider requests. Off by default:
+    // external Providers do not consume them, and the ids disclose the gateway's CAT domain,
+    // internal IPv4 and the calling application's trace identity. Sensitive-app and internal
+    // rate-limit peers always receive them.
+    [[nodiscard]] bool cat_provider_trace_headers() const noexcept { return cat_provider_trace_headers_; }
     [[nodiscard]] std::string_view logging_config_path() const noexcept { return logging_config_path_; }
     [[nodiscard]] const ProviderPoolOptions &provider_pool() const noexcept { return provider_pool_; }
     [[nodiscard]] const SensitiveAppSettings &sensitive_app() const noexcept { return sensitive_app_; }
@@ -93,8 +98,9 @@ private:
                    std::chrono::milliseconds initial_config_timeout, net::IpAddress advertise_address,
                    std::optional<net::LocalIpv4Selection> detected_local_ipv4, std::string service_name,
                    std::string service_group, std::string zone, std::string cluster,
-                   std::optional<cat::CatClientConfig> cat_config, std::string logging_config_path,
-                   ProviderPoolOptions provider_pool, SensitiveAppSettings sensitive_app
+                   std::optional<cat::CatClientConfig> cat_config, bool cat_provider_trace_headers,
+                   std::string logging_config_path, ProviderPoolOptions provider_pool,
+                   SensitiveAppSettings sensitive_app
 #if AI_SERVER_AUDIT_HTTP
                    ,
                    LlmAuditDeliveryOptions audit_delivery_options
@@ -111,6 +117,7 @@ private:
     std::string zone_;
     std::string cluster_;
     std::optional<cat::CatClientConfig> cat_config_;
+    bool cat_provider_trace_headers_ = false;
     std::string logging_config_path_;
     ProviderPoolOptions provider_pool_{};
     SensitiveAppSettings sensitive_app_{};

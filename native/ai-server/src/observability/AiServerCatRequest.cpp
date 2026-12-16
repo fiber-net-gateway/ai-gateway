@@ -1,6 +1,7 @@
 #include "AiServerCatRequest.h"
 
 #include <array>
+#include <cctype>
 #include <charconv>
 #include <cstring>
 #include <limits>
@@ -8,6 +9,7 @@
 
 #include <fiber/cat/CatClient.h>
 #include <fiber/cat/Status.h>
+#include <fiber/common/mem/BufPool.h>
 #include <fiber/http/HttpExchange.h>
 #include <fiber/http/HttpHeaderHash.h>
 #include <fiber/http/HttpHeaders.h>
@@ -25,6 +27,8 @@ constexpr std::uint64_t kParentSpanIdHeaderHash = http::http_header_name_hash(kP
 constexpr std::string_view kSpanIdHeader = "HI-SPAN-ID";
 constexpr std::string_view kSpanIdLowcaseHeader = "hi-span-id";
 constexpr std::uint64_t kSpanIdHeaderHash = http::http_header_name_hash(kSpanIdLowcaseHeader);
+constexpr std::string_view kTraceParentHeader = "traceparent";
+constexpr std::uint64_t kTraceParentHeaderHash = http::http_header_name_hash(kTraceParentHeader);
 constexpr std::string_view kTraceStateHeader = "tracestate";
 constexpr std::uint64_t kTraceStateHeaderHash = http::http_header_name_hash(kTraceStateHeader);
 constexpr std::string_view kHostHeader = "host";
@@ -40,6 +44,37 @@ bool has_inbound_context(const cat::MessageTraceContext &context) noexcept {
 
 bool can_fallback_from(cat::RecordError error) noexcept {
     return error == cat::RecordError::InvalidContext || error == cat::RecordError::LimitExceeded;
+}
+
+bool is_hex_digit(char ch) noexcept { return std::isxdigit(static_cast<unsigned char>(ch)) != 0; }
+
+// W3C Trace Context version 00: `00-<32 hex trace-id>-<16 hex parent-id>-<2 hex flags>`, 55
+// bytes, with an all-zero trace-id or parent-id invalid. The gateway forwards the header
+// unchanged, so hex case is preserved. Other versions are dropped: their layout is unknown
+// here and a non-participant must not relay what it cannot validate.
+bool is_forwardable_trace_parent(std::string_view value) noexcept {
+    if (value.size() != 55 || value[0] != '0' || value[1] != '0' || value[2] != '-' || value[35] != '-' ||
+        value[52] != '-') {
+        return false;
+    }
+    bool trace_id_nonzero = false;
+    for (std::size_t i = 3; i < 35; ++i) {
+        if (!is_hex_digit(value[i])) {
+            return false;
+        }
+        trace_id_nonzero = trace_id_nonzero || value[i] != '0';
+    }
+    bool parent_id_nonzero = false;
+    for (std::size_t i = 36; i < 52; ++i) {
+        if (!is_hex_digit(value[i])) {
+            return false;
+        }
+        parent_id_nonzero = parent_id_nonzero || value[i] != '0';
+    }
+    if (!is_hex_digit(value[53]) || !is_hex_digit(value[54])) {
+        return false;
+    }
+    return trace_id_nonzero && parent_id_nonzero;
 }
 
 void add_status_code(AiServerCatRequest &request, int status_code) noexcept {
@@ -68,7 +103,7 @@ cat::MessageTraceContext read_cat_trace_context(const http::HttpHeaders &headers
 }
 
 bool inject_cat_headers(http::HttpHeaders &headers, const cat::MessageTraceContext *context,
-                        std::string_view trace_state) noexcept {
+                        const W3cTraceContext &w3c) noexcept {
     if (!context) {
         return true;
     }
@@ -85,12 +120,39 @@ bool inject_cat_headers(http::HttpHeaders &headers, const cat::MessageTraceConte
         remove_cat_id_headers(headers);
         return false;
     }
-    if (!trace_state.empty() && trace_state.size() <= kMaxAiServerTraceStateBytes &&
-        !headers.set_view(kTraceStateHeader, trace_state, kTraceStateHeader.data(), kTraceStateHeaderHash)) {
+    if (is_forwardable_trace_parent(w3c.trace_parent) &&
+        !headers.set_view(kTraceParentHeader, w3c.trace_parent, kTraceParentHeader.data(), kTraceParentHeaderHash)) {
+        headers.remove(kTraceParentHeader, kTraceParentHeaderHash);
+        return false;
+    }
+    if (!w3c.trace_state.empty() && w3c.trace_state.size() <= kMaxAiServerTraceStateBytes &&
+        !headers.set_view(kTraceStateHeader, w3c.trace_state, kTraceStateHeader.data(), kTraceStateHeaderHash)) {
         headers.remove(kTraceStateHeader, kTraceStateHeaderHash);
         return false;
     }
     return true;
+}
+
+std::optional<W3cTraceContext> copy_w3c_trace_context(const W3cTraceContext &source, mem::BufPool &pool) noexcept {
+    const std::size_t parent_size = source.trace_parent.size();
+    const std::size_t state_size = source.trace_state.size();
+    if (parent_size == 0 && state_size == 0) {
+        return W3cTraceContext{};
+    }
+    auto *block = pool.alloc<char>(parent_size + state_size);
+    if (!block) {
+        return std::nullopt;
+    }
+    if (parent_size > 0) {
+        std::memcpy(block, source.trace_parent.data(), parent_size);
+    }
+    if (state_size > 0) {
+        std::memcpy(block + parent_size, source.trace_state.data(), state_size);
+    }
+    return W3cTraceContext{
+            .trace_parent = std::string_view(block, parent_size),
+            .trace_state = std::string_view(block + parent_size, state_size),
+    };
 }
 
 AiServerCatRequest::AiServerCatRequest(http::HttpExchange &exchange, cat::CatClient *client) noexcept :
@@ -100,6 +162,10 @@ AiServerCatRequest::AiServerCatRequest(http::HttpExchange &exchange, cat::CatCli
     }
 
     const http::HttpHeaders &request_headers = exchange.request_headers();
+    const std::string_view inbound_trace_parent = request_headers.get(kTraceParentHeader, kTraceParentHeaderHash);
+    if (inbound_trace_parent.size() <= kMaxAiServerTraceParentBytes) {
+        trace_parent_ = inbound_trace_parent;
+    }
     const std::string_view inbound_trace_state = request_headers.get(kTraceStateHeader, kTraceStateHeaderHash);
     if (inbound_trace_state.size() <= kMaxAiServerTraceStateBytes) {
         trace_state_ = inbound_trace_state;

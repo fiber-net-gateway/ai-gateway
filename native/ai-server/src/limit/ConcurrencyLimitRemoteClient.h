@@ -37,11 +37,11 @@ public:
 
     [[nodiscard]] async::Task<std::expected<ConcurrencyRecordResult, ConcurrencyError>>
     record(const RateLimitNode &owner, const ConcurrencyRemoteRecordRequest &request,
-           const cat::MessageTraceContext *cat_context = nullptr, std::string_view trace_state = {}) noexcept override;
+           const cat::MessageTraceContext *cat_context = nullptr, const W3cTraceContext &w3c = {}) noexcept override;
 
     [[nodiscard]] async::Task<std::expected<ConcurrencySyncResult, ConcurrencyError>>
     sync(const RateLimitNode &owner, const ConcurrencyRemoteSyncRequest &request,
-         const cat::MessageTraceContext *cat_context = nullptr, std::string_view trace_state = {}) noexcept override;
+         const cat::MessageTraceContext *cat_context = nullptr, const W3cTraceContext &w3c = {}) noexcept override;
 
 private:
     ConcurrencyRemoteClientOptions options_;

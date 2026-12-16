@@ -460,7 +460,7 @@ void SensitiveDetectorClient::refresh_worker_table(WorkerState &worker, std::uin
 async::Task<SensitiveDetectResult> SensitiveDetectorClient::detect(const SensitiveTextExtraction &texts,
                                                                    const SensitiveDetectMeta &meta, mem::BufPool &pool,
                                                                    const cat::MessageTraceContext *cat_context,
-                                                                   std::string_view trace_state) noexcept {
+                                                                   const W3cTraceContext &w3c) noexcept {
     SensitiveDetectResult result;
     if (texts.segment_count == 0 || texts.segments == nullptr) {
         result.outcome = SensitiveDetectOutcome::NoEndpoint;
@@ -650,7 +650,7 @@ async::Task<SensitiveDetectResult> SensitiveDetectorClient::detect(const Sensiti
     }
     // Trace propagation is best effort: a null or incomplete context leaves the
     // headers untouched and the detection proceeds without correlation.
-    (void) inject_cat_headers(headers, cat_context, trace_state);
+    (void) inject_cat_headers(headers, cat_context, w3c);
     http::Http1RequestHead request_head{
             .method = http::HttpMethod::Post,
             .target = options_.path,

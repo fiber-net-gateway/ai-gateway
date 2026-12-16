@@ -81,7 +81,7 @@ async::Task<void> send_json(http::HttpExchange &exchange, const AiServerCatReque
 AiServer::AiServer(event::EventLoop &accept_loop, event::EventLoopGroup &worker_group, dns::SharedDnsCache2 &dns_cache,
                    ProviderPoolOptions pool_options, cat::CatClient *cat_client, std::size_t audit_max_record_bytes,
                    log::AppenderId audit_appender_id, LlmAuditHttpSender *audit_http_sender,
-                   SensitiveDetectorOptions sensitive_detector_options) :
+                   SensitiveDetectorOptions sensitive_detector_options, bool propagate_provider_trace_headers) :
     accept_loop_(&accept_loop), worker_group_(&worker_group), cat_client_(cat_client),
     audit_max_record_bytes_(audit_max_record_bytes), audit_appender_id_(audit_appender_id),
     audit_http_sender_(audit_http_sender), workers_(worker_group.size()),
@@ -96,7 +96,8 @@ AiServer::AiServer(event::EventLoop &accept_loop, event::EventLoopGroup &worker_
     rate_limit_coordinator_(rate_limiters_, rate_limit_ring_, rate_limit_remote_client_),
     concurrency_limit_service_(worker_group), concurrency_limit_remote_client_(http1_pool_),
     concurrency_limit_coordinator_(concurrency_limit_service_, rate_limit_ring_, &concurrency_limit_remote_client_),
-    provider_connections_(worker_group, dns_cache, http1_pool_), provider_client_(provider_connections_),
+    provider_connections_(worker_group, dns_cache, http1_pool_),
+    provider_client_(provider_connections_, propagate_provider_trace_headers),
     sensitive_detector_(worker_group, http1_pool_, std::move(sensitive_detector_options)), metrics_(worker_group),
     server_(accept_loop, [this](http::HttpExchange &exchange) { return handle(exchange); }, &worker_group) {
     FIBER_ASSERT(worker_group.size() > 0);

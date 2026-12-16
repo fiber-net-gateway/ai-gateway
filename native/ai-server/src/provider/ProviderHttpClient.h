@@ -1,6 +1,7 @@
 #ifndef FIBER_AI_SERVER_PROVIDER_HTTP_CLIENT_H
 #define FIBER_AI_SERVER_PROVIDER_HTTP_CLIENT_H
 
+#include "../observability/W3cTraceContext.h"
 #include "ProviderConnectionManager.h"
 
 #include <chrono>
@@ -120,21 +121,25 @@ private:
 
 class ProviderHttpClient {
 public:
-    explicit ProviderHttpClient(ProviderConnectionManager &connections) noexcept : connections_(&connections) {}
+    // `propagate_trace_headers` selects whether Provider requests carry the CAT/W3C trace
+    // headers (CAT_PROVIDER_TRACE_HEADERS). The CAT RemoteCall event is recorded either way.
+    explicit ProviderHttpClient(ProviderConnectionManager &connections, bool propagate_trace_headers) noexcept :
+        connections_(&connections), propagate_trace_headers_(propagate_trace_headers) {}
 
     [[nodiscard]] async::Task<std::expected<ProviderHttpResponseStream, ProviderHttpError>>
     start(const ResolvedProviderAttempt &attempt, bool stream, mem::IoBufChain request_body, mem::BufPool &request_pool,
           ProviderServiceSelection service_selection, cat::Transaction &cat_transaction,
-          std::string_view trace_state = {}) noexcept;
+          const W3cTraceContext &w3c = {}) noexcept;
 
     [[nodiscard]] async::Task<std::expected<BufferedProviderResponse, ProviderHttpError>>
     execute_buffered(const ResolvedProviderAttempt &attempt, bool stream, mem::IoBufChain request_body,
                      mem::BufPool &request_pool, std::size_t max_response_bytes,
                      ProviderServiceSelection service_selection, cat::Transaction &cat_transaction,
-                     std::string_view trace_state = {}) noexcept;
+                     const W3cTraceContext &w3c = {}) noexcept;
 
 private:
     ProviderConnectionManager *connections_ = nullptr;
+    bool propagate_trace_headers_ = false;
 };
 
 } // namespace fiber::ai_server

@@ -599,7 +599,9 @@ appenders、root logger、允许的 category logger 和 audit 配置。
 
 CAT 默认关闭。开启时 `CAT_APP_KEY`、`CAT_HOSTNAME` 必填，router 或 collector 至少一类
 非空；endpoint 只接受 `IPv4:port` 或 `[IPv6]:port`。`CAT_IP` 可覆盖实例地址。CAT 身份在
-进程生命周期内不变化，修改同样需要重启。
+进程生命周期内不变化，修改同样需要重启。`CAT_PROVIDER_TRACE_HEADERS`（`on|off`，缺省
+`off`）决定 Provider 请求是否携带 CAT/W3C trace header；sensitive-app 与限流内部 peer
+请求始终携带，不受该开关影响。
 
 ### 14.4 导出
 

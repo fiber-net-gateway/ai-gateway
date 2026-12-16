@@ -1,6 +1,7 @@
 #ifndef FIBER_AI_SERVER_CONCURRENCY_LIMIT_COORDINATOR_H
 #define FIBER_AI_SERVER_CONCURRENCY_LIMIT_COORDINATOR_H
 
+#include "../observability/W3cTraceContext.h"
 #include "ConcurrencyLimitService.h"
 #include "RateLimitShardRing.h"
 
@@ -50,11 +51,11 @@ public:
 
     [[nodiscard]] virtual async::Task<std::expected<ConcurrencyRecordResult, ConcurrencyError>>
     record(const RateLimitNode &owner, const ConcurrencyRemoteRecordRequest &request,
-           const cat::MessageTraceContext *cat_context = nullptr, std::string_view trace_state = {}) noexcept = 0;
+           const cat::MessageTraceContext *cat_context = nullptr, const W3cTraceContext &w3c = {}) noexcept = 0;
 
     [[nodiscard]] virtual async::Task<std::expected<ConcurrencySyncResult, ConcurrencyError>>
     sync(const RateLimitNode &owner, const ConcurrencyRemoteSyncRequest &request,
-         const cat::MessageTraceContext *cat_context = nullptr, std::string_view trace_state = {}) noexcept = 0;
+         const cat::MessageTraceContext *cat_context = nullptr, const W3cTraceContext &w3c = {}) noexcept = 0;
 };
 
 class ConcurrencyPermit final : public common::NonCopyable {
@@ -128,22 +129,22 @@ private:
     void schedule_sync(ConcurrencySyncAction action, std::optional<RateLimitNode> fallback_owner,
                        std::unique_ptr<mem::BufPool> cat_context_pool = nullptr,
                        std::optional<cat::MessageTraceContext> cat_context = std::nullopt,
-                       std::string trace_state = {}) noexcept;
+                       std::optional<W3cTraceContext> w3c = {}) noexcept;
     [[nodiscard]] async::DetachedTask run_detached_release(std::string key, RateLimitNode original_owner,
                                                            std::unique_ptr<mem::BufPool> cat_context_pool,
                                                            std::optional<cat::MessageTraceContext> cat_context,
-                                                           std::string trace_state) noexcept;
+                                                           std::optional<W3cTraceContext> w3c) noexcept;
     [[nodiscard]] async::DetachedTask run_detached_sync(ConcurrencySyncAction action,
                                                         std::optional<RateLimitNode> fallback_owner,
                                                         std::unique_ptr<mem::BufPool> cat_context_pool,
                                                         std::optional<cat::MessageTraceContext> cat_context,
-                                                        std::string trace_state) noexcept;
+                                                        std::optional<W3cTraceContext> w3c) noexcept;
     [[nodiscard]] async::Task<std::expected<ConcurrencySyncResult, ConcurrencyError>>
     run_sync_chain(ConcurrencySyncAction action, std::optional<RateLimitNode> fallback_owner,
-                   const cat::MessageTraceContext *cat_context = nullptr, std::string_view trace_state = {}) noexcept;
+                   const cat::MessageTraceContext *cat_context = nullptr, const W3cTraceContext &w3c = {}) noexcept;
     [[nodiscard]] async::Task<std::expected<ConcurrencySyncResult, ConcurrencyError>>
     send_sync_with_retries(const RateLimitNode &owner, const ConcurrencySyncAction &action,
-                           const cat::MessageTraceContext *cat_context, std::string_view trace_state) noexcept;
+                           const cat::MessageTraceContext *cat_context, const W3cTraceContext &w3c) noexcept;
     [[nodiscard]] async::DetachedTask run_keepalive_loop() noexcept;
 
     ConcurrencyLimitService *service_ = nullptr;

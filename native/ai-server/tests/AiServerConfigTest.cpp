@@ -53,6 +53,7 @@ CAT_HOSTNAME=ai-host-1
 CAT_IP=127.0.0.3
 CAT_ROUTER_ADDRESSES=127.0.0.10:8080,[2001:db8::10]:8081
 CAT_COLLECTOR_ADDRESSES=127.0.0.11:2280
+CAT_PROVIDER_TRACE_HEADERS=on
 AI_SERVER_LOG_CONFIG_PATH=/tmp/custom-ai-server.logging.json
 AI_SERVER_INITIAL_CONFIG_TIMEOUT_MS=15000
 AI_SERVER_POOL_MAX_IDLE_PER_GROUP=32
@@ -100,6 +101,7 @@ AUDIT_HTTP_REQUEST_TIMEOUT_MS=7500
     EXPECT_EQ(result->cat_config()->routers()[1].host, "2001:db8::10");
     ASSERT_EQ(result->cat_config()->bootstrap_collectors().size(), 1u);
     EXPECT_EQ(result->cat_config()->bootstrap_collectors()[0].to_string(), "127.0.0.11:2280");
+    EXPECT_TRUE(result->cat_provider_trace_headers());
     EXPECT_EQ(result->logging_config_path(), "/tmp/custom-ai-server.logging.json");
     EXPECT_EQ(result->provider_pool().max_idle_per_group, 32u);
     EXPECT_EQ(result->provider_pool().max_idle_total, 512u);
@@ -140,6 +142,7 @@ TEST(AiServerConfigTest, AppliesDefaultsForOptionalSettings) {
     EXPECT_EQ(result->cluster(), "dev");
     EXPECT_EQ(result->nacos_cluster(), "daily1-dev");
     EXPECT_FALSE(result->cat_config());
+    EXPECT_FALSE(result->cat_provider_trace_headers());
     EXPECT_EQ(result->logging_config_path(), "ai-server.logging.json");
     EXPECT_EQ(result->provider_pool().max_idle_per_group, 100u);
     EXPECT_EQ(result->provider_pool().max_idle_total, 10000u);
@@ -148,6 +151,49 @@ TEST(AiServerConfigTest, AppliesDefaultsForOptionalSettings) {
     EXPECT_EQ(result->audit_delivery_options().instance_id, "fiber-ai-server");
     EXPECT_TRUE(result->audit_delivery_options().ingest_token.empty());
 #endif
+}
+
+TEST(AiServerConfigTest, ParsesProviderTraceHeaderToggleOnlyWithCat) {
+    constexpr std::string_view base = "NACOS_SERVER_ADDRESSES=127.0.0.1\n"
+                                      "AI_SERVER_LOG_CONFIG_PATH=ai-server.logging.json\n";
+    constexpr std::string_view cat = "CAT_APP_KEY=ploto-ai-server\n"
+                                     "CAT_HOSTNAME=host-a\n"
+                                     "CAT_ROUTER_ADDRESSES=127.0.0.10:8080\n";
+
+    auto explicit_off =
+            AiServerConfig::load_from_string(std::string(base) + std::string(cat) + "CAT_PROVIDER_TRACE_HEADERS=off\n");
+    ASSERT_TRUE(explicit_off) << explicit_off.error().detail;
+    ASSERT_TRUE(explicit_off->cat_config());
+    EXPECT_FALSE(explicit_off->cat_provider_trace_headers());
+
+    auto enabled =
+            AiServerConfig::load_from_string(std::string(base) + std::string(cat) + "CAT_PROVIDER_TRACE_HEADERS=on\n");
+    ASSERT_TRUE(enabled) << enabled.error().detail;
+    ASSERT_TRUE(enabled->cat_config());
+    EXPECT_TRUE(enabled->cat_provider_trace_headers());
+
+    auto invalid = AiServerConfig::load_from_string(std::string(base) + std::string(cat) +
+                                                    "CAT_PROVIDER_TRACE_HEADERS=true\n");
+    ASSERT_FALSE(invalid);
+    EXPECT_EQ(invalid.error().code, AiServerConfigErrorCode::InvalidValue);
+    EXPECT_EQ(invalid.error().key, "CAT_PROVIDER_TRACE_HEADERS");
+    EXPECT_EQ(invalid.error().line, 6u);
+
+    // The toggle never turns CAT on by itself: `on` without any CAT_* setting is a
+    // relationship error reported on the toggle's line.
+    auto without_cat = AiServerConfig::load_from_string(std::string(base) + "CAT_PROVIDER_TRACE_HEADERS=on\n");
+    ASSERT_FALSE(without_cat);
+    EXPECT_EQ(without_cat.error().code, AiServerConfigErrorCode::InvalidValue);
+    EXPECT_EQ(without_cat.error().key, "CAT_PROVIDER_TRACE_HEADERS");
+    EXPECT_EQ(without_cat.error().line, 3u);
+    EXPECT_FALSE(without_cat.error().detail.empty());
+
+    // An empty CAT_* value is not a CAT setting either.
+    auto empty_cat = AiServerConfig::load_from_string(std::string(base) + "CAT_APP_KEY=\n"
+                                                                          "CAT_PROVIDER_TRACE_HEADERS=on\n");
+    ASSERT_FALSE(empty_cat);
+    EXPECT_EQ(empty_cat.error().code, AiServerConfigErrorCode::InvalidValue);
+    EXPECT_EQ(empty_cat.error().key, "CAT_PROVIDER_TRACE_HEADERS");
 }
 
 #if AI_SERVER_AUDIT_HTTP

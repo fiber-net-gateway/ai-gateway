@@ -1,6 +1,7 @@
 #ifndef FIBER_AI_SERVER_TOKEN_RATE_LIMIT_REMOTE_CLIENT_H
 #define FIBER_AI_SERVER_TOKEN_RATE_LIMIT_REMOTE_CLIENT_H
 
+#include "../observability/W3cTraceContext.h"
 #include "RateLimitHttpCodec.h"
 #include "RateLimitShardRing.h"
 
@@ -51,16 +52,16 @@ public:
 
     [[nodiscard]] async::Task<std::expected<RateLimitCheckResponse, RateLimitRemoteError>>
     check(const RateLimitNode &node, const RateLimitCheckRequest &request,
-          const cat::MessageTraceContext *cat_context = nullptr, std::string_view trace_state = {}) noexcept;
+          const cat::MessageTraceContext *cat_context = nullptr, const W3cTraceContext &w3c = {}) noexcept;
 
     [[nodiscard]] async::Task<std::expected<RateLimitSettleResponse, RateLimitRemoteError>>
     settle(const RateLimitNode &node, const RateLimitSettleRequest &request,
-           const cat::MessageTraceContext *cat_context = nullptr, std::string_view trace_state = {}) noexcept;
+           const cat::MessageTraceContext *cat_context = nullptr, const W3cTraceContext &w3c = {}) noexcept;
 
 private:
     [[nodiscard]] async::Task<std::expected<std::string, RateLimitRemoteError>>
     post(const RateLimitNode &node, std::string_view path, std::string request_body,
-         const cat::MessageTraceContext *cat_context, std::string_view trace_state) noexcept;
+         const cat::MessageTraceContext *cat_context, const W3cTraceContext &w3c) noexcept;
 
     std::optional<http::StealableHttp1ConnectionPoolSet> owned_pool_;
     http::StealableHttp1ConnectionPoolSet *pool_ = nullptr;

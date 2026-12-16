@@ -89,14 +89,14 @@ private:
     settle_remote_and_wait(const RateLimitNode &owner, std::string_view user_id, std::string_view model_name,
                            TokenRateLimitTicket ticket, std::int64_t tokens, bool count_usage,
                            const cat::MessageTraceContext *cat_context = nullptr,
-                           std::string_view trace_state = {}) noexcept;
+                           const W3cTraceContext &w3c = {}) noexcept;
 
     [[nodiscard]] async::DetachedTask settle_remote(RateLimitNode owner, std::string user_id, std::string model_name,
                                                     TokenRateLimitTicket ticket, std::int64_t tokens, bool count_usage,
                                                     RateLimitSettleCompletion completion,
                                                     std::unique_ptr<mem::BufPool> cat_context_pool,
                                                     std::optional<cat::MessageTraceContext> cat_context,
-                                                    std::string trace_state) noexcept;
+                                                    std::optional<W3cTraceContext> w3c) noexcept;
 
     TokenRateLimitService *local_service_ = nullptr;
     RateLimitShardRing *ring_ = nullptr;

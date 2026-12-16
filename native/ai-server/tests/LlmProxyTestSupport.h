@@ -112,6 +112,7 @@ struct ObservedProviderRequest {
     std::string parent_span_id;
     std::string span_id;
     std::string trace_state;
+    std::string trace_parent;
     std::string body;
 };
 
@@ -121,6 +122,7 @@ struct ObservedRateLimitRequest {
     std::string parent_span_id;
     std::string span_id;
     std::string trace_state;
+    std::string trace_parent;
 };
 
 struct ClientCatHeaders {
@@ -128,6 +130,7 @@ struct ClientCatHeaders {
     std::string parent_span_id;
     std::string span_id;
     std::string trace_state;
+    std::string trace_parent;
     std::string user_agent;
     std::string real_ip;
 };
@@ -161,6 +164,7 @@ struct ObservedDetectorRequest {
     std::string parent_span_id;
     std::string span_id;
     std::string trace_state;
+    std::string trace_parent;
     std::string body;
 };
 
@@ -387,6 +391,9 @@ RawHttpResponse post_json(std::uint16_t port, std::string_view token, std::strin
                 if (!cat_headers.trace_state.empty()) {
                     headers.set("tracestate", cat_headers.trace_state);
                 }
+                if (!cat_headers.trace_parent.empty()) {
+                    headers.set("traceparent", cat_headers.trace_parent);
+                }
                 if (!cat_headers.user_agent.empty()) {
                     headers.set("User-Agent", cat_headers.user_agent);
                 }
@@ -533,7 +540,7 @@ public:
     ProxyFixture(fiber::event::EventLoopGroup &group, std::vector<MockReply> replies, bool fail_settle,
                  bool service_rendezvous, std::size_t audit_max_record_bytes, bool enable_cat,
                  fiber::ai_server::WorkerDnsService::Options dns_options, bool primary_dns_timeout,
-                 bool fallback_enabled, SensitiveFixtureOptions sensitive = {}) :
+                 bool fallback_enabled, SensitiveFixtureOptions sensitive = {}, bool provider_trace_headers = false) :
         group_(&group), replies_(std::move(replies)), fail_settle_(fail_settle),
         service_rendezvous_(service_rendezvous), audit_max_record_bytes_(audit_max_record_bytes),
         enable_cat_(enable_cat), primary_dns_timeout_(primary_dns_timeout), fallback_enabled_(fallback_enabled),
@@ -541,7 +548,7 @@ public:
         sensitive_register_endpoints_(sensitive.register_endpoints), rate_limiters_(1), remote_client_(group),
         coordinator_(rate_limiters_, ring_, remote_client_),
         connections_(group, dns_cache_, fiber::ai_server::ProviderPoolOptions{}, std::move(dns_options)),
-        provider_client_(connections_), metrics_(group),
+        provider_client_(connections_, provider_trace_headers), metrics_(group),
         sensitive_detector_(sensitive.mode != fiber::ai_server::SensitiveFilterMode::Disable
                                     ? std::make_unique<fiber::ai_server::SensitiveDetectorClient>(
                                               group, connections_.pool(),
@@ -1091,6 +1098,7 @@ private:
                     .parent_span_id = std::string(exchange.request_headers().get("hi-span-id-parent")),
                     .span_id = std::string(exchange.request_headers().get("hi-span-id")),
                     .trace_state = std::string(exchange.request_headers().get("tracestate")),
+                    .trace_parent = std::string(exchange.request_headers().get("traceparent")),
                     .body = std::move(*body),
             });
             if (reply_index_ < replies_.size()) {
@@ -1179,6 +1187,7 @@ private:
                     .parent_span_id = std::string(exchange.request_headers().get("hi-span-id-parent")),
                     .span_id = std::string(exchange.request_headers().get("hi-span-id")),
                     .trace_state = std::string(exchange.request_headers().get("tracestate")),
+                    .trace_parent = std::string(exchange.request_headers().get("traceparent")),
                     .body = std::move(*body),
             });
             if (detector_reply_index_ < sensitive_replies_.size()) {
@@ -1221,6 +1230,7 @@ private:
                         .parent_span_id = std::string(exchange.request_headers().get("hi-span-id-parent")),
                         .span_id = std::string(exchange.request_headers().get("hi-span-id")),
                         .trace_state = std::string(exchange.request_headers().get("tracestate")),
+                        .trace_parent = std::string(exchange.request_headers().get("traceparent")),
                 });
             }
             fiber::ai_server::TokenRateLimitHttpHandler handler(rate_limiters_, &cat_request);
@@ -1240,6 +1250,7 @@ private:
                         .parent_span_id = std::string(exchange.request_headers().get("hi-span-id-parent")),
                         .span_id = std::string(exchange.request_headers().get("hi-span-id")),
                         .trace_state = std::string(exchange.request_headers().get("tracestate")),
+                        .trace_parent = std::string(exchange.request_headers().get("traceparent")),
                 });
             }
             fiber::ai_server::TokenRateLimitHttpHandler handler(rate_limiters_, &cat_request);
@@ -1332,7 +1343,7 @@ public:
                             std::size_t audit_max_record_bytes = fiber::ai_server::kDefaultLlmAuditMaxRecordBytes,
                             bool enable_cat = false, fiber::ai_server::WorkerDnsService::Options dns_options = {},
                             bool primary_dns_timeout = false, bool fallback_enabled = true,
-                            SensitiveFixtureOptions sensitive = {}) {
+                            SensitiveFixtureOptions sensitive = {}, bool provider_trace_headers = false) {
         fiber::log::LoggerManager::global().shutdown();
         char path[] = "/tmp/fiber-llm-audit-XXXXXX";
         const int fd = ::mkstemp(path);
@@ -1384,7 +1395,8 @@ public:
         logging_started_ = true;
         fixture_ = std::make_unique<ProxyFixture>(group_, std::move(replies), fail_settle, service_rendezvous,
                                                   audit_max_record_bytes, enable_cat, std::move(dns_options),
-                                                  primary_dns_timeout, fallback_enabled, std::move(sensitive));
+                                                  primary_dns_timeout, fallback_enabled, std::move(sensitive),
+                                                  provider_trace_headers);
         group_.start();
         groups_started_ = true;
         std::promise<FixturePorts> promise;

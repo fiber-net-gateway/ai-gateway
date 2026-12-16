@@ -2,6 +2,7 @@
 #define FIBER_AI_SERVER_SENSITIVE_DETECTOR_CLIENT_H
 
 #include "../discovery/SmoothWeightedRoundRobin.h"
+#include "../observability/W3cTraceContext.h"
 #include "SensitiveDetector.h"
 #include "SensitiveTextExtractor.h"
 
@@ -59,14 +60,14 @@ public:
     // One detection attempt over the extracted texts. Runs on a worker loop of
     // the group passed at construction; never retries. `pool` is the request
     // arena backing response parsing and any temporary copies. `cat_context`
-    // and `trace_state` propagate the request trace as HI-TRACE-ID/
-    // HI-SPAN-ID-PARENT/HI-SPAN-ID/tracestate headers (best effort, same
-    // contract as the provider and rate-limit remotes); propagation failure
+    // and `w3c` propagate the request trace as HI-TRACE-ID/
+    // HI-SPAN-ID-PARENT/HI-SPAN-ID/traceparent/tracestate headers (best
+    // effort, same contract as the rate-limit remotes); propagation failure
     // never affects the verdict.
     [[nodiscard]] async::Task<SensitiveDetectResult> detect(const SensitiveTextExtraction &texts,
                                                             const SensitiveDetectMeta &meta, mem::BufPool &pool,
                                                             const cat::MessageTraceContext *cat_context = nullptr,
-                                                            std::string_view trace_state = {}) noexcept;
+                                                            const W3cTraceContext &w3c = {}) noexcept;
 
 private:
     struct Endpoint {

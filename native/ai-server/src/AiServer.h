@@ -56,7 +56,8 @@ public:
     AiServer(event::EventLoop &accept_loop, event::EventLoopGroup &worker_group, dns::SharedDnsCache2 &dns_cache,
              ProviderPoolOptions pool_options = {}, cat::CatClient *cat_client = nullptr,
              std::size_t audit_max_record_bytes = 0, log::AppenderId audit_appender_id = log::kInvalidAppenderId,
-             LlmAuditHttpSender *audit_http_sender = nullptr, SensitiveDetectorOptions sensitive_detector_options = {});
+             LlmAuditHttpSender *audit_http_sender = nullptr, SensitiveDetectorOptions sensitive_detector_options = {},
+             bool propagate_provider_trace_headers = false);
     ~AiServer();
 
     [[nodiscard]] async::Task<bool> start_config_workers(LlmConfigManager &config_manager) noexcept;

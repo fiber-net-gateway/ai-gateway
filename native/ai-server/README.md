@@ -121,8 +121,13 @@ model 鉴权失败仍保留原始 path。请求体解析成功后，根 Transact
 `HI-TRACE-ID`、`HI-SPAN-ID-PARENT`、`HI-SPAN-ID` 分别恢复 CAT 的 root、parent
 和当前 message ID；缺少当前 span 时会生成新 ID。所有 HTTP 最终响应都会在
 `HI-TRACE-ID` 中返回本次请求的 root/request ID。Provider 调用和远程限流调用会为
-每次尝试生成独立 child span 并继续发送这三个请求 header，最多 512 字节的
-`tracestate` 会原样透传。CAT 上下文或记录失败只会关闭本次观测，不改变业务请求结果。
+每次尝试生成独立 child span，并在 CAT 侧记录携带该 child ID 的 `RemoteCall` event。
+`CAT_PROVIDER_TRACE_HEADERS=on|off`（默认 `off`）决定 Provider 请求是否携带这三个
+请求 header；默认不转发，避免向外部 Provider 暴露网关的 CAT domain、内网 IPv4 和
+调用方的 trace 身份。sensitive-app 与限流、并发限流的内部 peer 请求始终携带这三个
+header。转发 CAT header 时，入站 W3C `traceparent`（仅 version `00`，55 字节，hex 大小写
+原样保留；其他版本或非法值丢弃）和最多 512 字节的 `tracestate` 会一并原样透传；不转发
+CAT header 时两者也不转发。CAT 上下文或记录失败只会关闭本次观测，不改变业务请求结果。
 
 每个 `LLM.Provider` child Transaction 的原生 duration 仍表示整个 Provider attempt；
 其 data 保留 token 名、上游 model/path、实际 HTTP status、fallback 标记，并按微秒记录

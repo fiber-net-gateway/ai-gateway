@@ -1,6 +1,7 @@
 #ifndef FIBER_AI_SERVER_INTERNAL_PEER_HTTP_CLIENT_H
 #define FIBER_AI_SERVER_INTERNAL_PEER_HTTP_CLIENT_H
 
+#include "../observability/W3cTraceContext.h"
 #include "RateLimitShardRing.h"
 
 #include <chrono>
@@ -43,7 +44,7 @@ struct InternalPeerHttpResponse {
 post_internal_peer_json(http::StealableHttp1ConnectionPoolSet &pool, const RateLimitNode &node, std::string_view path,
                         std::string_view request_body, std::chrono::milliseconds timeout,
                         std::size_t max_response_bytes, const cat::MessageTraceContext *cat_context = nullptr,
-                        std::string_view trace_state = {}) noexcept;
+                        const W3cTraceContext &w3c = {}) noexcept;
 
 } // namespace fiber::ai_server
 
