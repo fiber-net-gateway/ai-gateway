@@ -651,9 +651,11 @@ TEST(LlmProxyIntegrationTest, DrainsSseUsageAfterClientDisconnectAndDoesNotRetry
     EXPECT_NE(metrics->find("ai_server_sse_drains_total{protocol=\"openai\",result=\"completed\"} 1"),
               std::string::npos);
     EXPECT_NE(metrics->find("ai_server_rate_limit_settlements_total{result=\"usage\"} 1"), std::string::npos);
-    EXPECT_NE(metrics->find("ai_server_user_token_usage_total{username=\"alice\",token_type=\"in_nocache\"} 2"),
+    EXPECT_NE(metrics->find("ai_server_user_token_usage_total{username=\"alice\",model=\"logical\",token_type=\"in_"
+                            "nocache\"} 2"),
               std::string::npos);
-    EXPECT_NE(metrics->find("ai_server_user_token_usage_total{username=\"alice\",token_type=\"out\"} 3"),
+    EXPECT_NE(metrics->find(
+                      "ai_server_user_token_usage_total{username=\"alice\",model=\"logical\",token_type=\"out\"} 3"),
               std::string::npos);
 
     const std::string audit = fixture.audit_contents();
@@ -786,9 +788,11 @@ TEST(LlmProxyIntegrationTest, DrainsSseWhenClientDisconnectsBeforeResponseHeader
     EXPECT_NE(metrics->find("ai_server_sse_drains_total{protocol=\"openai\",result=\"completed\"} 1"),
               std::string::npos);
     EXPECT_NE(metrics->find("ai_server_rate_limit_settlements_total{result=\"usage\"} 1"), std::string::npos);
-    EXPECT_NE(metrics->find("ai_server_user_token_usage_total{username=\"alice\",token_type=\"in_nocache\"} 4"),
+    EXPECT_NE(metrics->find("ai_server_user_token_usage_total{username=\"alice\",model=\"logical\",token_type=\"in_"
+                            "nocache\"} 4"),
               std::string::npos);
-    EXPECT_NE(metrics->find("ai_server_user_token_usage_total{username=\"alice\",token_type=\"out\"} 6"),
+    EXPECT_NE(metrics->find(
+                      "ai_server_user_token_usage_total{username=\"alice\",model=\"logical\",token_type=\"out\"} 6"),
               std::string::npos);
 
     const std::string audit = fixture.audit_contents();
@@ -840,11 +844,15 @@ TEST(LlmProxyIntegrationTest, SettlementFailureDoesNotChangeProviderResponse) {
     auto metrics = fixture.settlement_metrics();
     ASSERT_TRUE(metrics);
     EXPECT_NE(metrics->find("ai_server_rate_limit_settlements_total{result=\"error\"} 2"), std::string::npos);
-    EXPECT_NE(metrics->find("ai_server_user_token_usage_total{username=\"alice\",token_type=\"in_cache\"} 0"),
+    EXPECT_NE(
+            metrics->find(
+                    "ai_server_user_token_usage_total{username=\"alice\",model=\"logical\",token_type=\"in_cache\"} 0"),
+            std::string::npos);
+    EXPECT_NE(metrics->find("ai_server_user_token_usage_total{username=\"alice\",model=\"logical\",token_type=\"in_"
+                            "nocache\"} 6"),
               std::string::npos);
-    EXPECT_NE(metrics->find("ai_server_user_token_usage_total{username=\"alice\",token_type=\"in_nocache\"} 6"),
-              std::string::npos);
-    EXPECT_NE(metrics->find("ai_server_user_token_usage_total{username=\"alice\",token_type=\"out\"} 9"),
+    EXPECT_NE(metrics->find(
+                      "ai_server_user_token_usage_total{username=\"alice\",model=\"logical\",token_type=\"out\"} 9"),
               std::string::npos);
     EXPECT_NE(metrics->find("ai_server_provider_token_usage_total{provider_name=\"primary\",protocol=\"openai\","
                             "token_type=\"in_nocache\"} 6"),

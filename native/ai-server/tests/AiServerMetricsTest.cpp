@@ -113,7 +113,8 @@ fiber::async::DetachedTask record_worker_metrics(AiServerMetrics::Worker *worker
                               .in_nocache = 11,
                               .out = 13,
                       };
-    worker->token_usage("alice", "primary", protocol, usage);
+    worker->token_usage("alice", protocol == LlmWireProtocol::OpenAiChatCompletions ? "model-a" : "model-b", "primary",
+                        protocol, usage);
     worker->request_finished(protocol, response, 1500us);
     done->set_value();
     co_return;
@@ -214,11 +215,24 @@ TEST(AiServerMetricsTest, AggregatesRuntimeAndDynamicTokenUsageMetrics) {
     EXPECT_NE(result->find("ai_server_sse_drains_total{protocol=\"anthropic\",result=\"upstream_error\"} 1"),
               std::string::npos);
     EXPECT_NE(result->find("ai_server_rate_limit_checks_total{result=\"allowed\"} 2"), std::string::npos);
-    EXPECT_NE(result->find("ai_server_user_token_usage_total{username=\"alice\",token_type=\"in_cache\"} 9"),
+    // The logical model splits the per-user series; the totals below stay whole.
+    EXPECT_NE(result->find("ai_server_user_token_usage_total{username=\"alice\",model=\"model-a\","
+                           "token_type=\"in_cache\"} 2"),
               std::string::npos);
-    EXPECT_NE(result->find("ai_server_user_token_usage_total{username=\"alice\",token_type=\"in_nocache\"} 14"),
+    EXPECT_NE(result->find("ai_server_user_token_usage_total{username=\"alice\",model=\"model-a\","
+                           "token_type=\"in_nocache\"} 3"),
               std::string::npos);
-    EXPECT_NE(result->find("ai_server_user_token_usage_total{username=\"alice\",token_type=\"out\"} 18"),
+    EXPECT_NE(result->find("ai_server_user_token_usage_total{username=\"alice\",model=\"model-a\","
+                           "token_type=\"out\"} 5"),
+              std::string::npos);
+    EXPECT_NE(result->find("ai_server_user_token_usage_total{username=\"alice\",model=\"model-b\","
+                           "token_type=\"in_cache\"} 7"),
+              std::string::npos);
+    EXPECT_NE(result->find("ai_server_user_token_usage_total{username=\"alice\",model=\"model-b\","
+                           "token_type=\"in_nocache\"} 11"),
+              std::string::npos);
+    EXPECT_NE(result->find("ai_server_user_token_usage_total{username=\"alice\",model=\"model-b\","
+                           "token_type=\"out\"} 13"),
               std::string::npos);
     EXPECT_NE(result->find("ai_server_provider_token_usage_total{provider_name=\"primary\",protocol=\"openai\","
                            "token_type=\"in_cache\"} 2"),
@@ -234,11 +248,11 @@ TEST(AiServerMetricsTest, AggregatesRuntimeAndDynamicTokenUsageMetrics) {
     EXPECT_NE(result->find("ai_server_tokens_total{token_type=\"out\"} 18"), std::string::npos);
     EXPECT_NE(result->find("ai_server_token_usage_record_failures_total{family=\"user\"} 0"), std::string::npos);
     EXPECT_NE(result->find("ai_server_token_usage_record_failures_total{family=\"provider\"} 0"), std::string::npos);
-    EXPECT_NE(result->find("ai_server_metrics_dynamic_active_series{family=\"user_token_usage\"} 3"),
+    EXPECT_NE(result->find("ai_server_metrics_dynamic_active_series{family=\"user_token_usage\"} 6"),
               std::string::npos);
     EXPECT_NE(result->find("ai_server_metrics_dynamic_active_series{family=\"provider_token_usage\"} 6"),
               std::string::npos);
-    EXPECT_NE(result->find("ai_server_metrics_dynamic_series_capacity{family=\"user_token_usage\"} 4096"),
+    EXPECT_NE(result->find("ai_server_metrics_dynamic_series_capacity{family=\"user_token_usage\"} 16384"),
               std::string::npos);
     EXPECT_NE(result->find("ai_server_metrics_dynamic_series_capacity{family=\"provider_token_usage\"} 2048"),
               std::string::npos);

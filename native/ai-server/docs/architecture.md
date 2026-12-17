@@ -361,11 +361,12 @@ Provider 传输失败阶段、计划剪枝和 DNS timeout backoff 分别使用
 written/dropped/write/reopen/rotation/retention/active-bytes 指标，用于观测
 best-effort 链路，不作为请求或 readiness 条件。
 token usage 另有两个累计 Counter family：
-`ai_server_user_token_usage_total{username,token_type}` 和
+`ai_server_user_token_usage_total{username,model,token_type}` 和
 `ai_server_provider_token_usage_total{provider_name,protocol,token_type}`，
-`token_type` 固定为 `in_cache`、`in_nocache`、`out`。username series 按需求保留原文
-并具有高基数风险；series 在进程生命周期内不回收。request ID、model 原文和 token
-名仍不能作为 label。CAT transaction 在独立 sender loop 发送，业务 worker 只提交
+`token_type` 固定为 `in_cache`、`in_nocache`、`out`。`model` 是请求放行后的逻辑模型名
+（models 配置中的 `model-name`，基数受配置约束），因此同一份数据既能按用户也能按模型聚合。
+username series 按需求保留原文并具有高基数风险；series 在进程生命周期内不回收。request ID、
+请求中的 model 原文和 token 名仍不能作为 label。CAT transaction 在独立 sender loop 发送，业务 worker 只提交
 轻量消息。`URL` root data 使用空格分隔的 `key=value` 字段，并把最多 1024 字节的入站
 `User-Agent` 作为最后一个 `user_agent` 字段；超出时同时记录
 `user_agent_truncated=true`。CAT 客户端的其他消息仍默认使用官方 `&` 分隔规则。

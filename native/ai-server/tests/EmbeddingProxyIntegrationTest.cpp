@@ -115,7 +115,8 @@ TEST(EmbeddingProxyIntegrationTest, RewritesModelAndSettlesInputOnlyWithoutCaptu
     const auto metrics = fixture.settlement_metrics();
     ASSERT_TRUE(metrics);
     EXPECT_NE(metrics->find("ai_server_rate_limit_settlements_total{result=\"usage\"} 1"), std::string::npos);
-    EXPECT_NE(metrics->find("ai_server_user_token_usage_total{username=\"alice\",token_type=\"in_nocache\"} 7"),
+    EXPECT_NE(metrics->find("ai_server_user_token_usage_total{username=\"alice\",model=\"logical\",token_type=\"in_"
+                            "nocache\"} 7"),
               std::string::npos);
     EXPECT_NE(metrics->find("ai_server_embedding_usage_total{result=\"known\"} 1"), std::string::npos);
 }
@@ -324,7 +325,8 @@ TEST(EmbeddingProxyIntegrationTest, ConcurrentLargeResponsesKeepBodiesAndAccount
     const auto metrics = fixture.settlement_metrics();
     ASSERT_TRUE(metrics);
     EXPECT_NE(metrics->find("ai_server_rate_limit_settlements_total{result=\"usage\"} 2"), std::string::npos);
-    EXPECT_NE(metrics->find("ai_server_user_token_usage_total{username=\"alice\",token_type=\"in_nocache\"} 14"),
+    EXPECT_NE(metrics->find("ai_server_user_token_usage_total{username=\"alice\",model=\"logical\",token_type=\"in_"
+                            "nocache\"} 14"),
               std::string::npos);
 }
 TEST(EmbeddingProxyIntegrationTest, ListenerStopDuringBufferedResponseReportsSettlementFailureOnce) {
@@ -350,7 +352,8 @@ TEST(EmbeddingProxyIntegrationTest, ListenerStopDuringBufferedResponseReportsSet
     // delivery fail, but collection still finishes and records the known usage.
     EXPECT_NE(metrics->find("ai_server_rate_limit_settlements_total{result=\"error\"} 1"), std::string::npos);
     EXPECT_NE(metrics->find("ai_server_embedding_usage_total{result=\"known\"} 1"), std::string::npos);
-    EXPECT_NE(metrics->find("ai_server_user_token_usage_total{username=\"alice\",token_type=\"in_nocache\"} 7"),
+    EXPECT_NE(metrics->find("ai_server_user_token_usage_total{username=\"alice\",model=\"logical\",token_type=\"in_"
+                            "nocache\"} 7"),
               std::string::npos);
     EXPECT_EQ(fixture.observed().size(), 1u);
 }

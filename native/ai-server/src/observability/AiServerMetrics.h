@@ -109,8 +109,13 @@ public:
         void sensitive_filter_model(std::string_view model, SensitiveFilterMode mode,
                                     SensitiveDetectOutcome outcome) noexcept;
         void sensitive_filter_latency(LlmWireProtocol protocol, std::chrono::microseconds duration) noexcept;
-        void token_usage(std::string_view username, std::string_view provider_name, LlmWireProtocol protocol,
-                         const LlmTokenUsage &usage) noexcept;
+        // Token usage lands on the exact totals, then on two capacity-bounded
+        // dynamic series families: ai_server_user_token_usage_total{username,
+        // model,token_type} and ai_server_provider_token_usage_total{provider_
+        // name,protocol,token_type}; `model` is the logical model name the
+        // request was authorized for.
+        void token_usage(std::string_view username, std::string_view model_name, std::string_view provider_name,
+                         LlmWireProtocol protocol, const LlmTokenUsage &usage) noexcept;
 
     private:
         friend class AiServerMetrics;

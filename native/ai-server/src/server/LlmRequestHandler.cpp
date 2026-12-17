@@ -3189,8 +3189,8 @@ async::Task<void> LlmRequestHandler::handle(http::HttpExchange &exchange, LlmWir
                         provider_cat_transaction);
                 audit.usage(usage, attempt);
                 if (usage)
-                    metrics_->token_usage(authenticated->principal().username(), attempt.provider->name, protocol,
-                                          *usage);
+                    metrics_->token_usage(authenticated->principal().username(), authorized->model_name,
+                                          attempt.provider->name, protocol, *usage);
                 co_return;
             }
             if (relay_result.upstream_complete) {
@@ -3236,7 +3236,8 @@ async::Task<void> LlmRequestHandler::handle(http::HttpExchange &exchange, LlmWir
                                    provider_cat_transaction);
             audit.usage(usage, attempt);
             if (usage) {
-                metrics_->token_usage(authenticated->principal().username(), attempt.provider->name, protocol, *usage);
+                metrics_->token_usage(authenticated->principal().username(), authorized->model_name,
+                                      attempt.provider->name, protocol, *usage);
             }
             co_return;
         }
@@ -3335,8 +3336,8 @@ async::Task<void> LlmRequestHandler::handle(http::HttpExchange &exchange, LlmWir
                 const auto usage = invalid ? std::optional<LlmTokenUsage>{} : observed.usage;
                 audit.usage(usage, attempt);
                 if (usage)
-                    metrics_->token_usage(authenticated->principal().username(), attempt.provider->name, protocol,
-                                          *usage);
+                    metrics_->token_usage(authenticated->principal().username(), authorized->model_name,
+                                          attempt.provider->name, protocol, *usage);
                 rate_limit.settle_async(usage ? usage->sum() : std::optional<std::int64_t>{});
                 if (invalid) {
                     co_await send_error(exchange, cat_request, protocol,
@@ -3399,7 +3400,8 @@ async::Task<void> LlmRequestHandler::handle(http::HttpExchange &exchange, LlmWir
                                    provider_cat_transaction);
             audit.usage(usage, attempt);
             if (usage) {
-                metrics_->token_usage(authenticated->principal().username(), attempt.provider->name, protocol, *usage);
+                metrics_->token_usage(authenticated->principal().username(), authorized->model_name,
+                                      attempt.provider->name, protocol, *usage);
             }
             rate_limit.settle_async(usage ? usage->sum() : std::optional<std::int64_t>{});
             co_await send_body(exchange, cat_request, response->status_code, response->content_type, response->body,

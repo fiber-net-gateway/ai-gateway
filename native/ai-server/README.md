@@ -361,7 +361,8 @@ cache_creation_input_tokens`。限流 settle 仅在三项均存在且可安全�
 
 Prometheus 输出两个累计 Counter family：
 
-- `ai_server_user_token_usage_total{username,token_type}`；
+- `ai_server_user_token_usage_total{username,model,token_type}`，`model` 为请求放行后的逻辑模型名
+  （`ploto.ai-llm.models` 中的 `model-name`，不是请求原文）；
 - `ai_server_provider_token_usage_total{provider_name,protocol,token_type}`。
 
 `/metrics` 还在每次 scrape 时从当前 Linux 进程读取以下标准进程指标，不启动后台

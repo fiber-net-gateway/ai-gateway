@@ -35,7 +35,7 @@ constexpr std::string_view kUserTokenUsageMetric = "ai_server_user_token_usage_t
 constexpr std::string_view kProviderTokenUsageMetric = "ai_server_provider_token_usage_total";
 constexpr std::string_view kUserTokenUsageFamily = "user_token_usage";
 constexpr std::string_view kProviderTokenUsageFamily = "provider_token_usage";
-constexpr std::size_t kMaxUserTokenUsageSeries = 4096;
+constexpr std::size_t kMaxUserTokenUsageSeries = 16384;
 constexpr std::size_t kMaxProviderTokenUsageSeries = 2048;
 constexpr std::string_view kSensitiveFilterModelMetric = "ai_server_sensitive_filter_model_total";
 constexpr std::string_view kSensitiveFilterModelFamily = "sensitive_filter_model";
@@ -367,8 +367,9 @@ void AiServerMetrics::Worker::audit_generation_failed() noexcept { audit_generat
 
 void AiServerMetrics::Worker::audit_capture_incomplete() noexcept { audit_capture_incomplete_.inc(); }
 
-void AiServerMetrics::Worker::token_usage(std::string_view username, std::string_view provider_name,
-                                          LlmWireProtocol protocol, const LlmTokenUsage &usage) noexcept {
+void AiServerMetrics::Worker::token_usage(std::string_view username, std::string_view model_name,
+                                          std::string_view provider_name, LlmWireProtocol protocol,
+                                          const LlmTokenUsage &usage) noexcept {
     FIBER_ASSERT(owner_ != nullptr);
     if (!usage.has_usage_fields()) {
         return;
@@ -384,7 +385,8 @@ void AiServerMetrics::Worker::token_usage(std::string_view username, std::string
         }
         const std::uint64_t delta = static_cast<std::uint64_t>(*tokens);
         token_totals_[type].add(delta);
-        if (!owner_->user_token_usage_->add(std::array<std::string_view, 2>{username, kTokenTypes[type]}, delta)) {
+        if (!owner_->user_token_usage_->add(std::array<std::string_view, 3>{username, model_name, kTokenTypes[type]},
+                                            delta)) {
             token_usage_failures_[0].inc();
         }
         if (!owner_->provider_token_usage_->add(
@@ -537,13 +539,13 @@ bool AiServerMetrics::initialize(event::EventLoopGroup &worker_group) {
     auto token_usage_failures = registry_.register_counter("ai_server_token_usage_record_failures_total",
                                                            "Dynamic token usage records rejected by the metrics store.",
                                                            std::array<std::string_view, 1>{"family"});
-    auto user_token_usage =
-            registry_.register_counter(kUserTokenUsageMetric, "LLM tokens by authenticated username and token type.",
-                                       std::array<std::string_view, 2>{"username", "token_type"},
-                                       prometheus::SeriesOptions{
-                                               .mode = prometheus::SeriesMode::Lru,
-                                               .max_series = kMaxUserTokenUsageSeries,
-                                       });
+    auto user_token_usage = registry_.register_counter(
+            kUserTokenUsageMetric, "LLM tokens by authenticated username, logical model, and token type.",
+            std::array<std::string_view, 3>{"username", "model", "token_type"},
+            prometheus::SeriesOptions{
+                    .mode = prometheus::SeriesMode::Lru,
+                    .max_series = kMaxUserTokenUsageSeries,
+            });
     auto provider_token_usage = registry_.register_counter(
             kProviderTokenUsageMetric, "LLM tokens by provider, wire protocol, and token type.",
             std::array<std::string_view, 3>{"provider_name", "protocol", "token_type"},

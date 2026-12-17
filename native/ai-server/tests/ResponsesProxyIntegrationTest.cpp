@@ -90,9 +90,8 @@ TEST(ResponsesProxyIntegrationTest, IgnoresChatCompletionsDoneSentinelAfterTermi
     const std::string terminal =
             "event: response.completed\ndata: {\"type\":\"response.completed\",\"sequence_number\":5,\"response\":" +
             std::string(kCompleted) + "}\n\n";
-    FixtureHarness fixture({MockReply{.content_type = "text/event-stream",
-                                      .chunks = {terminal, "data: [DONE]\n\n"},
-                                      .stream = true}});
+    FixtureHarness fixture(
+            {MockReply{.content_type = "text/event-stream", .chunks = {terminal, "data: [DONE]\n\n"}, .stream = true}});
     ASSERT_TRUE(fixture.valid());
     auto response = responses(fixture, R"({"model":"logical","input":"hello","stream":true})");
     EXPECT_EQ(response.status, 200);
@@ -167,7 +166,8 @@ TEST(ResponsesProxyIntegrationTest, DrainsTerminalUsageAfterClientDisconnect) {
     auto metrics = fixture.settlement_metrics();
     ASSERT_TRUE(metrics);
     EXPECT_NE(metrics->find("ai_server_rate_limit_settlements_total{result=\"usage\"} 1"), std::string::npos);
-    EXPECT_NE(metrics->find("ai_server_user_token_usage_total{username=\"alice\",token_type=\"out\"} 3"),
+    EXPECT_NE(metrics->find(
+                      "ai_server_user_token_usage_total{username=\"alice\",model=\"logical\",token_type=\"out\"} 3"),
               std::string::npos);
     EXPECT_NE(metrics->find("result=\"aborted\"} 1"), std::string::npos);
     EXPECT_EQ(fixture.observed().size(), 1u);
