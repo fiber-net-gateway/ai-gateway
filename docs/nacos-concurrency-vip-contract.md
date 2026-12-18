@@ -13,7 +13,7 @@
 | 配置平面     | rnacos，固定分组 `LLM-SERVER`                                                                                     |
 | 涉及 Data ID | `ploto.ai-llm.models`、`ploto.ai-llm.provider.<provider-name>`                                                    |
 | 字段依据     | 数据面解析器 `native/ai-server/src/config/LlmConfigCodec.cpp` 及其测试                                            |
-| 数据面版本   | 须为包含本次变更的 `ai-server`（本仓库提交 `bb37a1b` 及之后）                                                     |
+| 数据面版本   | 须为包含本次变更的 `ai-server`（本仓库提交 `962e0b3` 及之后）                                                     |
 | 关联文档     | `provider-vip-key-design.md`（VIP 独享 Key 的完整设计）、`model-marketplace-design.md`                            |
 | 参考实现     | `server/src/modules/model-marketplace/renderer.ts`（渲染）、`validation.ts` 与 `schemas.ts`（编辑态校验，同目录） |
 | 编写日期     | 2026-12-15                                                                                                        |
