@@ -1,6 +1,6 @@
 # sensitive-app CAT 链路对接说明（hi-trace 传播头消费指南）
 
-状态：**网关侧已上线**（2026-11-19，实例 172.28.2.113），待 sensitive-app 侧按本文对接。
+状态：**网关侧已上线**（2026-11-19，daily 环境双实例之一），待 sensitive-app 侧按本文对接。
 配套接口契约见 `sensitive-app-detect-api.md`（v1）；本文只讲链路追踪，不涉及业务字段。
 
 ## 1. 背景与目标
@@ -40,14 +40,14 @@ W3C id（两者各自独立，CAT 树拼接仍以 3.1 的三个 id 为准）。
 
 ### 3.2 消息 id 格式
 
-`<domain>-<ip-hex>-<hour>-<seq>`，例：`fiber-ai-server-ac1c0271-498630-30391`
+`<domain>-<ip-hex>-<hour>-<seq>`，例：`fiber-ai-server-0a000001-498630-30391`
 
-| 段     | 含义                                         | 示例                      |
-| ------ | -------------------------------------------- | ------------------------- |
-| domain | 生成方上报 CAT 的应用名                      | `fiber-ai-server`         |
-| ip-hex | 生成方机器 IP 的十六进制小写（IPv4 共 8 位） | `ac1c0271` = 172.28.2.113 |
-| hour   | Unix epoch 起的小时序号                      | `498630`                  |
-| seq    | 生成进程内该小时的递增序号                   | `30391`                   |
+| 段     | 含义                                         | 示例                  |
+| ------ | -------------------------------------------- | --------------------- |
+| domain | 生成方上报 CAT 的应用名                      | `fiber-ai-server`     |
+| ip-hex | 生成方机器 IP 的十六进制小写（IPv4 共 8 位） | `0a000001` = 10.0.0.1 |
+| hour   | Unix epoch 起的小时序号                      | `498630`              |
+| seq    | 生成进程内该小时的递增序号                   | `30391`               |
 
 长度按 ≤ 1024 字节做防御性限制即可。
 
@@ -66,7 +66,7 @@ tracestate:         tenant=blue                      # 可选
 # 2) 网关 → sensitive-app（本文关注的一跳）
 HI-TRACE-ID:        my-app-0a5f2a10-498630-88       # 根不变
 HI-SPAN-ID-PARENT:  my-app-0a5f2a10-498630-89       # 网关根事务的消息 id
-HI-SPAN-ID:         fiber-ai-server-ac1c0271-498630-30391   # 为 sensitive-app 预分配
+HI-SPAN-ID:         fiber-ai-server-0a000001-498630-30391   # 为 sensitive-app 预分配
 traceparent:        00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01   # 原样透传，网关不改写
 tracestate:         tenant=blue                      # 原始调用方的 tracestate 透传（可选）
 ```
@@ -148,7 +148,7 @@ CAT 页面按 root message id（`HI-TRACE-ID`）检索，一棵树看全链路�
 ```text
 URL /v1/chat/completions:volces-glm5            [fiber-ai-server 域 · 网关根事务]
 ├─ LLM.Sensitive volces-glm5                    [敏感检测事务，网关计时]
-│  ├─ RemoteCall fiber-ai-server-ac1c0271-498630-30391   ← 拼接点（发给检测服务的子 id）
+│  ├─ RemoteCall fiber-ai-server-0a000001-498630-30391   ← 拼接点（发给检测服务的子 id）
 │  │   └─ URL /sensitive-app/api/v1/detect      [sensitive-app 域 · 对接后续接]
 │  │        ├─ （服务方内部子事务/事件：规则加载、匹配、…）
 │  └─ LLM.SensitiveError <stage>                [仅失败时：parse/read_header/…]
@@ -163,7 +163,7 @@ URL /v1/chat/completions:volces-glm5            [fiber-ai-server 域 · 网关�
 
 ## 7. 联调验证步骤
 
-1. **注意窗口期**：网关双实例中 172.28.2.113 已带头发送，172.28.2.120 暂为旧版不发送；
+1. **注意窗口期**：网关双实例中一台已带头发送，另一台暂为旧版不发送；
    联调期间同一实例池里"部分请求带头、部分不带"属预期，正好同时验证两分支。
 2. 触发一次经网关的请求（任一 `dry_run` 模型，如 `volces-glm5`；或等真实流量）。
 3. 取 trace id：网关 HTTP 响应头 `HI-TRACE-ID`，或网关审计记录的 `request_id`（两者同值）。

@@ -172,19 +172,19 @@ default. To access them from a trusted LAN, provide the shared bind address and 
 address while generating the environment file:
 
 ```bash
-DEMO_BIND_ADDRESS=0.0.0.0 CONSOLE_PUBLIC_HOST=172.23.222.82 ./scripts/init-demo-env.sh
+DEMO_BIND_ADDRESS=0.0.0.0 CONSOLE_PUBLIC_HOST=10.0.0.10 ./scripts/init-demo-env.sh
 docker compose --env-file .env.docker up --build
 ```
 
 Open:
 
-- Console: `http://172.23.222.82:5173`; sign in as `admin`.
-- `ai-server`: `http://172.23.222.82:8080`; `/ready` becomes successful after it accepts the rnacos
+- Console: `http://10.0.0.10:5173`; sign in as `admin`.
+- `ai-server`: `http://10.0.0.10:8080`; `/ready` becomes successful after it accepts the rnacos
   snapshot.
-- Demo Provider: `http://172.23.222.82:8081/health`.
-- CAT: `http://172.23.222.82:8082/cat/r`.
-- rnacos API: `http://172.23.222.82:8848`.
-- rnacos console: `http://172.23.222.82:10848/rnacos/`; its generated login is stored only in
+- Demo Provider: `http://10.0.0.10:8081/health`.
+- CAT: `http://10.0.0.10:8082/cat/r`.
+- rnacos API: `http://10.0.0.10:8848`.
+- rnacos console: `http://10.0.0.10:10848/rnacos/`; its generated login is stored only in
   `.env.docker`.
 
 ### Calling ai-server from another application
@@ -192,7 +192,7 @@ Open:
 Applications send LLM traffic directly to `ai-server`. They must not send inference requests to
 the console, rnacos, or a Provider address. Before integrating an application:
 
-1. Check that `GET http://172.23.222.82:8080/ready` returns `200`.
+1. Check that `GET http://10.0.0.10:8080/ready` returns `200`.
 2. Sign in to the console, open **Token 管理**, select **生成 Token**, and copy the BT1 token from
    its one-time delivery window. Store it as a secret.
 3. Use a logical model name published by the console, such as the Compose demo model
@@ -200,17 +200,17 @@ the console, rnacos, or a Provider address. Before integrating an application:
 
 Choose the base URL according to where the application runs:
 
-| Application location                               | ai-server base URL          |
-| -------------------------------------------------- | --------------------------- |
-| Another host on the trusted LAN                    | `http://172.23.222.82:8080` |
-| The same host                                      | `http://127.0.0.1:8080`     |
-| A container attached to the Compose `demo` network | `http://ai-server:8080`     |
+| Application location                               | ai-server base URL      |
+| -------------------------------------------------- | ----------------------- |
+| Another host on the trusted LAN                    | `http://10.0.0.10:8080` |
+| The same host                                      | `http://127.0.0.1:8080` |
+| A container attached to the Compose `demo` network | `http://ai-server:8080` |
 
 The examples below use environment variables so the BT1 token is not embedded in application
 source code:
 
 ```bash
-export AI_SERVER_BASE_URL=http://172.23.222.82:8080
+export AI_SERVER_BASE_URL=http://10.0.0.10:8080
 export AI_SERVER_BT1_TOKEN='<token copied from the console>'
 export AI_SERVER_MODEL=fiber-demo
 ```

@@ -156,25 +156,25 @@ Docker Compose 会启动完整可运行的网关：MySQL、rnacos、CAT、合并
 局域网访问，生成环境文件时同时指定统一监听地址和本机局域网地址：
 
 ```bash
-DEMO_BIND_ADDRESS=0.0.0.0 CONSOLE_PUBLIC_HOST=172.23.222.82 ./scripts/init-demo-env.sh
+DEMO_BIND_ADDRESS=0.0.0.0 CONSOLE_PUBLIC_HOST=10.0.0.10 ./scripts/init-demo-env.sh
 docker compose --env-file .env.docker up --build
 ```
 
 可访问：
 
-- 控制台：`http://172.23.222.82:5173`，使用 `admin` 登录；
-- `ai-server`：`http://172.23.222.82:8080`，接受 rnacos 快照后 `/ready` 返回成功；
-- 演示 Provider：`http://172.23.222.82:8081/health`；
-- CAT：`http://172.23.222.82:8082/cat/r`；
-- rnacos API：`http://172.23.222.82:8848`；
-- rnacos 控制台：`http://172.23.222.82:10848/rnacos/`，随机登录信息只保存在
+- 控制台：`http://10.0.0.10:5173`，使用 `admin` 登录；
+- `ai-server`：`http://10.0.0.10:8080`，接受 rnacos 快照后 `/ready` 返回成功；
+- 演示 Provider：`http://10.0.0.10:8081/health`；
+- CAT：`http://10.0.0.10:8082/cat/r`；
+- rnacos API：`http://10.0.0.10:8848`；
+- rnacos 控制台：`http://10.0.0.10:10848/rnacos/`，随机登录信息只保存在
   `.env.docker`。
 
 初始化器会发布 BT1 Key Ring，并创建指向本地 Provider 的 `fiber-demo` 模型。在控制台签发
 BT1 Token 后，即可调用真实代理：
 
 ```bash
-curl http://172.23.222.82:8080/v1/chat/completions \
+curl http://10.0.0.10:8080/v1/chat/completions \
   -H 'Content-Type: application/json' \
   -H 'Authorization: Bearer <BT1 token>' \
   -d '{"model":"fiber-demo","messages":[{"role":"user","content":"hello"}]}'
