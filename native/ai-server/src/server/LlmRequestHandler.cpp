@@ -1813,6 +1813,52 @@ void record_cat_response_error(AiServerCatRequest *cat_request, const LlmError &
     (void) event->complete(cat::status::Error);
 }
 
+void record_cat_rate_limit_fail_open(AiServerCatRequest *cat_request, std::string_view model_name,
+                                     const RateLimitCoordinatorError &error) noexcept {
+    if (!cat_request) {
+        return;
+    }
+    auto event = cat_request->start_event("Error", "RateLimit.FailOpen");
+    if (!event) {
+        return;
+    }
+    (void) event->add_data("model", model_name);
+    (void) event->add_data("reason", rate_limit_coordinator_error_name(error.code));
+    if (error.remote.status_code != 0) {
+        std::array<char, std::numeric_limits<int>::digits10 + 3> status{};
+        const auto converted = std::to_chars(status.data(), status.data() + status.size(), error.remote.status_code);
+        if (converted.ec == std::errc{}) {
+            (void) event->add_data(
+                    "http_status",
+                    std::string_view(status.data(), static_cast<std::size_t>(converted.ptr - status.data())));
+        }
+    }
+    (void) event->complete(cat::status::Error);
+}
+
+void record_cat_concurrency_fail_open(AiServerCatRequest *cat_request, std::string_view model_name,
+                                      const ConcurrencyError &error) noexcept {
+    if (!cat_request) {
+        return;
+    }
+    auto event = cat_request->start_event("Error", "ConcurrencyLimit.FailOpen");
+    if (!event) {
+        return;
+    }
+    (void) event->add_data("model", model_name);
+    (void) event->add_data("reason", concurrency_error_name(error.code));
+    if (error.status_code != 0) {
+        std::array<char, std::numeric_limits<int>::digits10 + 3> status{};
+        const auto converted = std::to_chars(status.data(), status.data() + status.size(), error.status_code);
+        if (converted.ec == std::errc{}) {
+            (void) event->add_data(
+                    "http_status",
+                    std::string_view(status.data(), static_cast<std::size_t>(converted.ptr - status.data())));
+        }
+    }
+    (void) event->complete(cat::status::Error);
+}
+
 async::Task<void> send_error(http::HttpExchange &exchange, AiServerCatRequest *cat_request, LlmWireProtocol protocol,
                              const LlmError &error, bool allow_post = false) noexcept {
     auto encoded = encode_llm_error(protocol, error);
@@ -2836,46 +2882,43 @@ async::Task<void> LlmRequestHandler::handle(http::HttpExchange &exchange, LlmWir
         co_return;
     }
 
+    RateLimitSession rate_limit;
     auto coordinated_limit = co_await rate_limiters_->check(authenticated->principal().username(), *authorized->route,
                                                             wall_now_millis(), cat_request);
     if (!coordinated_limit) {
         audit.rate_limit_error();
         metrics_->rate_limit_check(RateLimitCheckMetric::Error);
-        co_await send_error(exchange, cat_request, protocol,
-                            LlmError{
-                                    .status_code = 503,
-                                    .code = "rate_limit_unavailable",
-                                    .type = "server_error",
-                                    .message = "token rate limit service is unavailable",
-                            });
-        co_return;
-    }
-    const TokenRateLimitCheckResult &limit = coordinated_limit->result;
-    metrics_->rate_limit_check(
-            !limit.rule_matched ? RateLimitCheckMetric::Bypass
-                                : (limit.allowed ? RateLimitCheckMetric::Allowed : RateLimitCheckMetric::Denied));
-    audit.rate_limit(!limit.rule_matched ? std::string_view("bypass")
-                                         : (limit.allowed ? std::string_view("allow") : std::string_view("deny")),
-                     limit);
-    if (!limit.allowed) {
-        std::string message = "token rate limit exceeded for model: ";
-        message.append(authorized->model_name);
-        co_await send_error(exchange, cat_request, protocol,
-                            LlmError{
-                                    .status_code = 429,
-                                    .code = "token_rate_limit_exceeded",
-                                    .type = "rate_limit_error",
-                                    .message = message,
-                                    .field = "model",
-                            });
-        co_return;
-    }
-    RateLimitSession rate_limit;
-    if (limit.has_ticket) {
-        FIBER_ASSERT(coordinated_limit->owner.has_value());
-        rate_limit = RateLimitSession(*rate_limiters_, std::move(*coordinated_limit->owner),
-                                      authenticated->principal().username(), authorized->model_name, limit.ticket,
-                                      *metrics_, cat_request);
+        record_cat_rate_limit_fail_open(cat_request, authorized->model_name, coordinated_limit.error());
+        LOG(LOG_LLM, WARN) << "token rate limit check failed open model=" << log::quoted(authorized->model_name)
+                           << " error=" << rate_limit_coordinator_error_name(coordinated_limit.error().code)
+                           << " http_status=" << coordinated_limit.error().remote.status_code;
+    } else {
+        const TokenRateLimitCheckResult &limit = coordinated_limit->result;
+        metrics_->rate_limit_check(
+                !limit.rule_matched ? RateLimitCheckMetric::Bypass
+                                    : (limit.allowed ? RateLimitCheckMetric::Allowed : RateLimitCheckMetric::Denied));
+        audit.rate_limit(!limit.rule_matched ? std::string_view("bypass")
+                                             : (limit.allowed ? std::string_view("allow") : std::string_view("deny")),
+                         limit);
+        if (!limit.allowed) {
+            std::string message = "token rate limit exceeded for model: ";
+            message.append(authorized->model_name);
+            co_await send_error(exchange, cat_request, protocol,
+                                LlmError{
+                                        .status_code = 429,
+                                        .code = "token_rate_limit_exceeded",
+                                        .type = "rate_limit_error",
+                                        .message = message,
+                                        .field = "model",
+                                });
+            co_return;
+        }
+        if (limit.has_ticket) {
+            FIBER_ASSERT(coordinated_limit->owner.has_value());
+            rate_limit = RateLimitSession(*rate_limiters_, std::move(*coordinated_limit->owner),
+                                          authenticated->principal().username(), authorized->model_name, limit.ticket,
+                                          *metrics_, cat_request);
+        }
     }
 
     ConcurrencyLimitSession concurrency_limit;
@@ -2887,8 +2930,9 @@ async::Task<void> LlmRequestHandler::handle(http::HttpExchange &exchange, LlmWir
         auto acquired = co_await concurrency_limiters_->acquire(
                 concurrency_key, authorized->route->concurrency_limit->max_concurrency_per_user, cat_request);
         if (!acquired) {
+            record_cat_concurrency_fail_open(cat_request, authorized->model_name, acquired.error());
             LOG(LOG_LLM, WARN) << "concurrency limit check failed open model=" << log::quoted(authorized->model_name)
-                               << " error=" << static_cast<int>(acquired.error().code)
+                               << " error=" << concurrency_error_name(acquired.error().code)
                                << " http_status=" << acquired.error().status_code;
         } else if (acquired->decision == ConcurrencyDecision::Denied) {
             std::string message = "concurrency limit exceeded for model: ";
@@ -3146,7 +3190,7 @@ async::Task<void> LlmRequestHandler::handle(http::HttpExchange &exchange, LlmWir
                                                          : responses_terminal_error(observed.terminal);
                 auto result = observed.failure == "upstream_missing_terminal_event" ? ResponsesResult::Interrupted
                               : !observed.failure.empty()                           ? ResponsesResult::InvalidResponse
-                              : !relay_result.upstream_complete ? ResponsesResult::Interrupted
+                              : !relay_result.upstream_complete                     ? ResponsesResult::Interrupted
                                                                 : responses_result(observed.terminal);
                 if (relay_result.downstream_delivery_failed)
                     result = ResponsesResult::Aborted;

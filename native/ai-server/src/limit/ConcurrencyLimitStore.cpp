@@ -351,13 +351,18 @@ void ConcurrencyLimitStore::set_synced_owner(TotalRecord *record, PeerEntry *own
     if (record->self.synced_owner == owner) {
         return;
     }
-    if (record->self.synced_owner != nullptr) {
-        FIBER_ASSERT(record->self.synced_owner->synced_owner_ref_count > 0);
-        --record->self.synced_owner->synced_owner_ref_count;
+    PeerEntry *previous = record->self.synced_owner;
+    if (previous != nullptr) {
+        FIBER_ASSERT(previous->synced_owner_ref_count > 0);
+        --previous->synced_owner_ref_count;
     }
     record->self.synced_owner = owner;
     if (owner != nullptr) {
         ++owner->synced_owner_ref_count;
+    }
+    if (previous != nullptr && previous->instance_epoch == 0 && previous->remote_ref_count == 0 &&
+        previous->synced_owner_ref_count == 0) {
+        destroy_peer(previous);
     }
 }
 
@@ -485,12 +490,7 @@ std::expected<ConcurrencyRecordResult, ConcurrencyErrorCode> ConcurrencyLimitSto
     PeerEntry *peer = find_peer(peer_node_id, peer_hash);
     if (peer != nullptr) {
         if (peer->instance_epoch != 0 && instance_epoch < peer->instance_epoch) {
-            const TotalRecord *existing = find_record(key, key_hash);
-            return ConcurrencyRecordResult{
-                    .decision = ConcurrencyDecision::Denied,
-                    .current_total = existing != nullptr ? existing->owner_total() : 0,
-                    .max_concurrency = max_concurrency,
-            };
+            return std::unexpected(ConcurrencyErrorCode::StaleEpoch);
         }
         if (peer->instance_epoch != 0 && instance_epoch > peer->instance_epoch) {
             (void) purge_peer_nodes(*peer);
@@ -705,10 +705,11 @@ ConcurrencyLimitStore::begin_local_acquire(std::string_view key, std::uint64_t k
         TotalRecord *record = find_record(key, key_hash);
         std::optional<ConcurrencySyncAction> old_owner_reset;
         if (record != nullptr && record->self.synced_owner != nullptr) {
-            old_owner_reset = build_sync_action(key, key_hash, record->self.synced_owner->node_id_view(),
-                                                ++record->self.next_seq, 0, /*tracked_in_flight=*/false);
+            old_owner_reset = build_sync_action(key, key_hash, record->self.synced_owner->node_id_view(), ++next_seq_,
+                                                0, /*tracked_in_flight=*/false);
             set_synced_owner(record, nullptr);
             record->self.dirty = false;
+            record->self.max_allowed_proposed = 0;
             unlink_keepalive(*record);
         }
 
@@ -768,13 +769,14 @@ ConcurrencyLimitStore::begin_local_acquire(std::string_view key, std::uint64_t k
 
     std::optional<ConcurrencySyncAction> old_owner_reset;
     if (record->self.synced_owner != nullptr && record->self.synced_owner != target_peer) {
-        old_owner_reset = build_sync_action(key, key_hash, record->self.synced_owner->node_id_view(),
-                                            ++record->self.next_seq, 0, /*tracked_in_flight=*/false);
+        old_owner_reset = build_sync_action(key, key_hash, record->self.synced_owner->node_id_view(), ++next_seq_, 0,
+                                            /*tracked_in_flight=*/false);
         set_synced_owner(record, target_peer);
+        record->self.max_allowed_proposed = 0;
     }
 
     ++record->self.pending_count;
-    const std::uint64_t seq = ++record->self.next_seq;
+    const std::uint64_t seq = ++next_seq_;
     const std::uint64_t proposed = saturating_add_u64(record->self.active_count, record->self.pending_count);
     return LocalAcquirePlan{
             .kind = LocalAcquirePlanKind::NeedsRemoteRecord,
@@ -787,7 +789,8 @@ ConcurrencyLimitStore::begin_local_acquire(std::string_view key, std::uint64_t k
 
 std::optional<ConcurrencySyncAction>
 ConcurrencyLimitStore::finish_remote_acquire(std::string_view key, std::uint64_t key_hash, RemoteAcquireOutcome outcome,
-                                             std::string_view target_owner_node_id, std::int64_t now_ms) noexcept {
+                                             std::string_view target_owner_node_id, std::int64_t now_ms,
+                                             std::uint64_t proposed_count) noexcept {
     TotalRecord *record = find_record(key, key_hash);
     if (record == nullptr || record->self.pending_count == 0) {
         return std::nullopt;
@@ -802,6 +805,9 @@ ConcurrencyLimitStore::finish_remote_acquire(std::string_view key, std::uint64_t
         case RemoteAcquireOutcome::Allowed:
             ++record->self.active_count;
             record->self.last_synced_ms = now_ms;
+            if (proposed_count > record->self.max_allowed_proposed) {
+                record->self.max_allowed_proposed = proposed_count;
+            }
             if (target_peer != nullptr) {
                 set_synced_owner(record, target_peer);
             }
@@ -823,11 +829,20 @@ ConcurrencyLimitStore::finish_remote_acquire(std::string_view key, std::uint64_t
             break;
     }
 
+    if (record->self.pending_count == 0) {
+        // When concurrent acquires overlapped and an earlier pending acquire was denied while a later acquire
+        // with a higher proposed_count was allowed, the Owner holds an over-counted value until reconciled.
+        if (record->self.max_allowed_proposed > record->self.active_count && record->self.synced_owner != nullptr) {
+            record->self.dirty = true;
+        }
+        record->self.max_allowed_proposed = 0;
+    }
+
     if (record->self.pending_count == 0 && record->self.dirty && !record->self.sync_in_flight &&
         record->self.synced_owner != nullptr) {
         record->self.dirty = false;
         record->self.sync_in_flight = true;
-        return build_sync_action(key, key_hash, record->self.synced_owner->node_id_view(), ++record->self.next_seq,
+        return build_sync_action(key, key_hash, record->self.synced_owner->node_id_view(), ++next_seq_,
                                  record->self.active_count, /*tracked_in_flight=*/true);
     }
 
@@ -859,10 +874,11 @@ std::optional<ConcurrencySyncAction> ConcurrencyLimitStore::release_local(std::s
     if (is_local_owner) {
         std::optional<ConcurrencySyncAction> old_owner_reset;
         if (record->self.synced_owner != nullptr) {
-            old_owner_reset = build_sync_action(key, key_hash, record->self.synced_owner->node_id_view(),
-                                                ++record->self.next_seq, 0, /*tracked_in_flight=*/false);
+            old_owner_reset = build_sync_action(key, key_hash, record->self.synced_owner->node_id_view(), ++next_seq_,
+                                                0, /*tracked_in_flight=*/false);
             set_synced_owner(record, nullptr);
             record->self.dirty = false;
+            record->self.max_allowed_proposed = 0;
             unlink_keepalive(*record);
         }
         maybe_reclaim_record(record);
@@ -875,7 +891,7 @@ std::optional<ConcurrencySyncAction> ConcurrencyLimitStore::release_local(std::s
         if (record->self.pending_count == 0 && !record->self.sync_in_flight) {
             record->self.dirty = false;
             record->self.sync_in_flight = true;
-            return build_sync_action(key, key_hash, record->self.synced_owner->node_id_view(), ++record->self.next_seq,
+            return build_sync_action(key, key_hash, record->self.synced_owner->node_id_view(), ++next_seq_,
                                      record->self.active_count, /*tracked_in_flight=*/true);
         }
         return std::nullopt;
@@ -904,7 +920,7 @@ std::optional<ConcurrencySyncAction> ConcurrencyLimitStore::finish_remote_sync(s
     if (record->self.pending_count == 0 && record->self.dirty && record->self.synced_owner != nullptr) {
         record->self.dirty = false;
         record->self.sync_in_flight = true;
-        return build_sync_action(key, key_hash, record->self.synced_owner->node_id_view(), ++record->self.next_seq,
+        return build_sync_action(key, key_hash, record->self.synced_owner->node_id_view(), ++next_seq_,
                                  record->self.active_count, /*tracked_in_flight=*/true);
     }
 
@@ -953,7 +969,7 @@ void ConcurrencyLimitStore::collect_due_keepalives(std::int64_t now_ms, std::int
             // Rotate to back so the next scan does not stall on this entry.
             link_keepalive(*current);
             auto action = build_sync_action(current->key_view(), current->key_hash,
-                                            current->self.synced_owner->node_id_view(), ++current->self.next_seq,
+                                            current->self.synced_owner->node_id_view(), ++next_seq_,
                                             current->self.active_count, /*tracked_in_flight=*/true);
             if (action) {
                 out_actions.push_back(std::move(*action));
@@ -971,7 +987,12 @@ std::size_t ConcurrencyLimitStore::purge_peer(std::string_view peer_node_id) noe
     if (peer == nullptr) {
         return 0;
     }
-    return purge_peer_nodes(*peer);
+    const std::size_t removed = purge_peer_nodes(*peer);
+    peer->instance_epoch = 0;
+    if (peer->remote_ref_count == 0 && peer->synced_owner_ref_count == 0) {
+        destroy_peer(peer);
+    }
+    return removed;
 }
 
 std::uint64_t ConcurrencyLimitStore::query_total(std::string_view key, std::uint64_t key_hash) const noexcept {

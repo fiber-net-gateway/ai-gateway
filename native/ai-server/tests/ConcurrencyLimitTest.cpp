@@ -349,10 +349,15 @@ TEST(ConcurrencyLimitStoreTest, OutOfOrderSequenceAndEpochRestartPurge) {
     EXPECT_EQ(store.query_total(k2, h2), 0U);
     EXPECT_EQ(store.stats().remote_node_count, 1U);
 
-    // Late packet from old epoch=100 is ignored.
+    // Late packet from old epoch=100 is ignored on sync and rejected as StaleEpoch (not Denied) on record.
     auto old_epoch = store.apply_remote_sync(k1, h1, "node-b", 100, 99, 5, 1005);
     ASSERT_TRUE(old_epoch.has_value());
     EXPECT_TRUE(old_epoch->stale);
+    EXPECT_EQ(store.query_total(k1, h1), 1U);
+
+    auto old_epoch_record = store.apply_remote_record(k1, h1, "node-b", 100, 100, 1, 5, 1006);
+    ASSERT_FALSE(old_epoch_record.has_value());
+    EXPECT_EQ(old_epoch_record.error(), ConcurrencyErrorCode::StaleEpoch);
     EXPECT_EQ(store.query_total(k1, h1), 1U);
 }
 
@@ -474,6 +479,113 @@ TEST(ConcurrencyLimitStoreTest, CallerStateMachineCoalescesPendingAndKeepalive) 
     EXPECT_TRUE(keepalives.empty());
 
     EXPECT_FALSE(store.finish_remote_sync(key, hash, true, 161'000).has_value());
+}
+
+TEST(ConcurrencyLimitStoreTest, MonotonicSeqSurvivesRecordReclaimAfterFailedSync) {
+    ConcurrencyMemoryBudget budget;
+    ConcurrencyLimitStore owner(budget);
+    ConcurrencyLimitStore caller(budget);
+    const std::string_view key = "seq-reclaim-key";
+    const std::uint64_t hash = rate_limit_hash64(key);
+
+    // Caller acquires 2 permits on Owner.
+    auto p1 = caller.begin_local_acquire(key, hash, 2, false, "owner-1", 1000);
+    ASSERT_TRUE(p1.has_value());
+    auto o1 = owner.apply_remote_record(key, hash, "caller-1", 10, p1->seq, p1->proposed_count, 2, 1000);
+    ASSERT_TRUE(o1.has_value() && o1->decision == ConcurrencyDecision::Allowed);
+    EXPECT_FALSE(
+            caller.finish_remote_acquire(key, hash, RemoteAcquireOutcome::Allowed, "owner-1", 1001, p1->proposed_count)
+                    .has_value());
+
+    auto p2 = caller.begin_local_acquire(key, hash, 2, false, "owner-1", 1002);
+    ASSERT_TRUE(p2.has_value());
+    auto o2 = owner.apply_remote_record(key, hash, "caller-1", 10, p2->seq, p2->proposed_count, 2, 1002);
+    ASSERT_TRUE(o2.has_value() && o2->decision == ConcurrencyDecision::Allowed);
+    EXPECT_FALSE(
+            caller.finish_remote_acquire(key, hash, RemoteAcquireOutcome::Allowed, "owner-1", 1003, p2->proposed_count)
+                    .has_value());
+    EXPECT_EQ(owner.query_total(key, hash), 2U);
+
+    // Caller releases both; sync(count=0) fails and Caller reclaims TotalRecord while Owner retains count=2.
+    auto rel1 = caller.release_local(key, hash, false, "owner-1", 1004);
+    ASSERT_TRUE(rel1.has_value());
+    EXPECT_FALSE(caller.release_local(key, hash, false, "owner-1", 1005).has_value());
+    auto rel2 = caller.finish_remote_sync(key, hash, false, 1006);
+    ASSERT_TRUE(rel2.has_value());
+    EXPECT_EQ(rel2->count, 0U);
+    EXPECT_FALSE(caller.finish_remote_sync(key, hash, false, 1007).has_value());
+    EXPECT_EQ(caller.stats().record_count, 0U);
+    EXPECT_EQ(owner.query_total(key, hash), 2U);
+
+    // Caller recreates TotalRecord for the same key: seq must stay strictly greater than Owner's last_seq,
+    // so both the new record and its release sync(0) are accepted instead of ignored as stale.
+    auto p3 = caller.begin_local_acquire(key, hash, 2, false, "owner-1", 1010);
+    ASSERT_TRUE(p3.has_value());
+    EXPECT_GT(p3->seq, p2->seq);
+    auto o3 = owner.apply_remote_record(key, hash, "caller-1", 10, p3->seq, p3->proposed_count, 2, 1010);
+    ASSERT_TRUE(o3.has_value());
+    EXPECT_EQ(o3->decision, ConcurrencyDecision::Allowed);
+    EXPECT_EQ(o3->current_total, 1U);
+    EXPECT_FALSE(
+            caller.finish_remote_acquire(key, hash, RemoteAcquireOutcome::Allowed, "owner-1", 1011, p3->proposed_count)
+                    .has_value());
+
+    auto rel3 = caller.release_local(key, hash, false, "owner-1", 1012);
+    ASSERT_TRUE(rel3.has_value());
+    EXPECT_EQ(rel3->count, 0U);
+    auto o_sync = owner.apply_remote_sync(key, hash, "caller-1", 10, rel3->seq, rel3->count, 1012);
+    ASSERT_TRUE(o_sync.has_value());
+    EXPECT_TRUE(o_sync->applied);
+    EXPECT_FALSE(o_sync->stale);
+    EXPECT_EQ(owner.query_total(key, hash), 0U);
+}
+
+TEST(ConcurrencyLimitStoreTest, OverlappingDeniedAndAllowedReconcilesOverProposedCount) {
+    ConcurrencyMemoryBudget budget;
+    ConcurrencyLimitStore store(budget);
+    const std::string_view key_a = "overlap-order-a";
+    const std::uint64_t hash_a = rate_limit_hash64(key_a);
+
+    // Order A: R1(proposed=1) finishes Denied, then R2(proposed=2) finishes Allowed -> must sync(count=1).
+    auto a1 = store.begin_local_acquire(key_a, hash_a, 2, false, "owner-1", 1000);
+    auto a2 = store.begin_local_acquire(key_a, hash_a, 2, false, "owner-1", 1000);
+    ASSERT_TRUE(a1.has_value() && a2.has_value());
+    EXPECT_EQ(a1->proposed_count, 1U);
+    EXPECT_EQ(a2->proposed_count, 2U);
+
+    EXPECT_FALSE(store.finish_remote_acquire(key_a, hash_a, RemoteAcquireOutcome::Denied, "owner-1", 1001,
+                                             a1->proposed_count)
+                         .has_value());
+    auto sync_a = store.finish_remote_acquire(key_a, hash_a, RemoteAcquireOutcome::Allowed, "owner-1", 1002,
+                                              a2->proposed_count);
+    ASSERT_TRUE(sync_a.has_value());
+    EXPECT_EQ(sync_a->owner_node_id, "owner-1");
+    EXPECT_EQ(sync_a->count, 1U);
+    EXPECT_FALSE(store.finish_remote_sync(key_a, hash_a, true, 1003).has_value());
+
+    // Normal non-overlapping Denied when active=1 must NOT trigger an unnecessary sync.
+    auto a3 = store.begin_local_acquire(key_a, hash_a, 1, false, "owner-1", 1010);
+    ASSERT_TRUE(a3.has_value());
+    EXPECT_FALSE(store.finish_remote_acquire(key_a, hash_a, RemoteAcquireOutcome::Denied, "owner-1", 1011,
+                                             a3->proposed_count)
+                         .has_value());
+
+    // Order B: R2(proposed=2) finishes Allowed first, then R1(proposed=1) finishes Denied -> must sync(count=1).
+    const std::string_view key_b = "overlap-order-b";
+    const std::uint64_t hash_b = rate_limit_hash64(key_b);
+    auto b1 = store.begin_local_acquire(key_b, hash_b, 2, false, "owner-1", 2000);
+    auto b2 = store.begin_local_acquire(key_b, hash_b, 2, false, "owner-1", 2000);
+    ASSERT_TRUE(b1.has_value() && b2.has_value());
+
+    EXPECT_FALSE(store.finish_remote_acquire(key_b, hash_b, RemoteAcquireOutcome::Allowed, "owner-1", 2001,
+                                             b2->proposed_count)
+                         .has_value());
+    auto sync_b = store.finish_remote_acquire(key_b, hash_b, RemoteAcquireOutcome::Denied, "owner-1", 2002,
+                                              b1->proposed_count);
+    ASSERT_TRUE(sync_b.has_value());
+    EXPECT_EQ(sync_b->owner_node_id, "owner-1");
+    EXPECT_EQ(sync_b->count, 1U);
+    EXPECT_FALSE(store.finish_remote_sync(key_b, hash_b, true, 2003).has_value());
 }
 
 TEST(ConcurrencyLimitStoreTest, OwnerCallerRoleTransitionsCleanUpProperly) {
@@ -840,6 +952,118 @@ TEST(ConcurrencyLimitCoordinatorTest, ConcurrentOutOfOrderAcquireAndLiveRoleSwit
     workers_a.join();
 }
 
+TEST(ConcurrencyLimitCoordinatorTest, GeneratedInstanceEpochIsStrictlyMonotonic) {
+    std::uint64_t previous = fiber::ai_server::generate_concurrency_instance_epoch();
+    ASSERT_GT(previous, 0U);
+    for (int i = 0; i < 1000; ++i) {
+        const std::uint64_t current = fiber::ai_server::generate_concurrency_instance_epoch();
+        EXPECT_GT(current, previous);
+        previous = current;
+    }
+}
+
+TEST(ConcurrencyLimitCoordinatorTest, RingPeerRemovalPurgesGhostQuotaAndResetsEpoch) {
+    fiber::event::EventLoopGroup workers_a(2);
+    fiber::event::EventLoopGroup workers_b(2);
+    workers_a.start();
+    workers_b.start();
+
+    ConcurrencyLimitService service_a(workers_a);
+    ConcurrencyLimitService service_b(workers_b);
+    ASSERT_TRUE(service_a.init());
+    ASSERT_TRUE(service_b.init());
+
+    RateLimitShardRing ring_a;
+    RateLimitShardRing ring_b;
+    ASSERT_TRUE(ring_a.update(1, {make_node("node-a", "127.0.0.1", 18001, true),
+                                  make_node("node-b", "127.0.0.1", 18002, false)})
+                        .has_value());
+    ASSERT_TRUE(ring_b.update(1, {make_node("node-a", "127.0.0.1", 18001, false),
+                                  make_node("node-b", "127.0.0.1", 18002, true)})
+                        .has_value());
+
+    const std::string key = find_key_owned_by(ring_a, "node-a");
+    ASSERT_FALSE(key.empty());
+
+    InProcessClusterTransport transport;
+    transport.register_node("node-a", &service_a);
+    transport.register_node("node-b", &service_b);
+
+    ConcurrencyCoordinatorOptions opts_a;
+    opts_a.instance_epoch = 100;
+    ConcurrencyCoordinatorOptions opts_b;
+    opts_b.instance_epoch = 500;
+
+    ConcurrencyLimitCoordinator coord_a(service_a, ring_a, &transport, "node-a", opts_a);
+    ConcurrencyLimitCoordinator coord_b(service_b, ring_b, &transport, "node-b", opts_b);
+    ASSERT_TRUE(coord_a.init());
+    ASSERT_TRUE(coord_b.init());
+
+    std::promise<bool> done;
+    fiber::async::spawn(workers_b.at(0), [&]() -> fiber::async::DetachedTask {
+        // Node B fills the quota (2/2), so Node A is denied.
+        auto b1 = co_await coord_b.acquire(key, 2);
+        auto b2 = co_await coord_b.acquire(key, 2);
+        EXPECT_TRUE(b1.has_value() && b1->decision == ConcurrencyDecision::Allowed);
+        EXPECT_TRUE(b2.has_value() && b2->decision == ConcurrencyDecision::Allowed);
+        auto a_denied = co_await coord_a.acquire(key, 2);
+        EXPECT_TRUE(a_denied.has_value() && a_denied->decision == ConcurrencyDecision::Denied);
+
+        // Node B leaves membership (e.g. crash/scale-in): ring watcher on Node A purges Node B immediately.
+        EXPECT_TRUE(ring_a.update(2, {make_node("node-a", "127.0.0.1", 18001, true)}).has_value());
+        bool purged = false;
+        for (int attempt = 0; attempt < 50; ++attempt) {
+            const auto stats = co_await service_a.stats();
+            if (co_await service_a.query_total(key) == 0U && stats.peer_count == 0U) {
+                purged = true;
+                break;
+            }
+            co_await fiber::async::sleep(5ms);
+        }
+        EXPECT_TRUE(purged);
+
+        // Node A can immediately acquire without waiting for the 5-minute TTL.
+        auto a_allowed = co_await coord_a.acquire(key, 2);
+        EXPECT_TRUE(a_allowed.has_value() && a_allowed->decision == ConcurrencyDecision::Allowed);
+        if (a_allowed && a_allowed->permit.active()) {
+            co_await coord_a.release_and_wait(std::move(a_allowed->permit));
+        }
+
+        // Node B rejoins with a smaller epoch (simulating host replacement with clock skew): must NOT be 429'd!
+        co_await coord_b.shutdown();
+        co_await service_b.shutdown();
+        EXPECT_TRUE(service_b.init());
+        EXPECT_TRUE(ring_a.update(3, {make_node("node-a", "127.0.0.1", 18001, true),
+                                      make_node("node-b", "127.0.0.1", 18002, false)})
+                            .has_value());
+        ConcurrencyCoordinatorOptions opts_b_rejoined;
+        opts_b_rejoined.instance_epoch = 100;
+        ConcurrencyLimitCoordinator coord_b_rejoined(service_b, ring_b, &transport, "node-b", opts_b_rejoined);
+        EXPECT_TRUE(coord_b_rejoined.init());
+
+        auto b_rejoined = co_await coord_b_rejoined.acquire(key, 2);
+        EXPECT_TRUE(b_rejoined.has_value());
+        if (b_rejoined) {
+            EXPECT_EQ(b_rejoined->decision, ConcurrencyDecision::Allowed);
+            EXPECT_EQ(b_rejoined->current_total, 1U);
+            co_await coord_b_rejoined.release_and_wait(std::move(b_rejoined->permit));
+        }
+        EXPECT_EQ(co_await service_a.query_total(key), 0U);
+
+        co_await coord_b_rejoined.shutdown();
+        co_await coord_a.shutdown();
+        co_await service_b.shutdown();
+        co_await service_a.shutdown();
+        done.set_value(!::testing::Test::HasFailure());
+    });
+
+    EXPECT_TRUE(done.get_future().get());
+    workers_b.stop();
+    workers_b.join();
+    workers_a.stop();
+    workers_a.join();
+}
+
 std::uint16_t listener_bound_port(int fd) {
     sockaddr_storage storage{};
     socklen_t len = sizeof(storage);
@@ -998,6 +1222,9 @@ TEST(ConcurrencyLimitHttpCodecTest, RejectsInvalidFieldsAndMapsHttpErrors) {
               ConcurrencyErrorCode::InvalidRequest);
     EXPECT_EQ(decode_concurrency_http_error(503, R"({"ok":false,"code":"stopping","message":"bye"})", pool),
               ConcurrencyErrorCode::Stopping);
+    EXPECT_EQ(decode_concurrency_http_error(409, R"({"ok":false,"code":"stale_epoch","message":"stale"})", pool),
+              ConcurrencyErrorCode::StaleEpoch);
+    EXPECT_EQ(decode_concurrency_http_error(409, "", pool), ConcurrencyErrorCode::StaleEpoch);
     EXPECT_EQ(decode_concurrency_http_error(500, R"({"ok":false,"code":"internal_error"})", pool),
               ConcurrencyErrorCode::OwnerRequestFailed);
 }
@@ -1654,17 +1881,44 @@ TEST(LlmProxyConcurrencyIntegrationTest, EnforcesPerModelPerUser429FailOpenOrder
     EXPECT_TRUE(alice_reallowed);
     EXPECT_GT(owner_cat_header_hits.load(std::memory_order_acquire), 0U);
 
-    // 6. Fail-Open on remote 507 CapacityExceeded: point ring to tiny_server -> LLM proxy still returns 200!
+    // 6. Fail-Open on StaleEpoch (409 state mismatch): Owner has a newer epoch for entry-node -> LLM proxy allows 200
+    //    and emits a CAT Error event instead of falsely returning 429!
+    {
+        std::promise<void> bump_done;
+        fiber::async::spawn(owner_group.at(0), [&]() -> fiber::async::DetachedTask {
+            (void) co_await owner_service.apply_remote_sync("alice:m-conc", "entry-node",
+                                                            concurrency_coordinator.instance_epoch() + 1000, 1, 0);
+            bump_done.set_value();
+        });
+        bump_done.get_future().get();
+    }
+    const SimpleHttpReply stale_epoch_fail_open = post_llm_json(
+            entry_port, *alice_token, R"({"model":"m-conc","messages":[{"role":"user","content":"stale-epoch"}]})");
+    EXPECT_EQ(stale_epoch_fail_open.status, 200);
+
+    // 7. Fail-Open on remote 507 CapacityExceeded: point ring to tiny_server -> LLM proxy still returns 200!
     ASSERT_TRUE(concurrency_ring.update(2, {make_node("tiny-owner", "127.0.0.1", tiny_port, false)}).has_value());
     const SimpleHttpReply oom_fail_open = post_llm_json(
             entry_port, *alice_token, R"({"model":"m-conc","messages":[{"role":"user","content":"oom"}]})");
     EXPECT_EQ(oom_fail_open.status, 200);
 
-    // 7. Fail-Open on remote Owner failure (closed port) -> LLM proxy still returns 200!
+    // 8. Fail-Open on remote Owner failure (closed port) -> LLM proxy still returns 200!
     ASSERT_TRUE(concurrency_ring.update(3, {make_node("dead-owner", "127.0.0.1", 1, false)}).has_value());
     const SimpleHttpReply dead_fail_open = post_llm_json(
             entry_port, *alice_token, R"({"model":"m-conc","messages":[{"role":"user","content":"dead"}]})");
     EXPECT_EQ(dead_fail_open.status, 200);
+
+    // 9. Token rate limit Fail-Open on remote Owner failure (closed port) -> LLM proxy returns 200 + CAT Error!
+    ASSERT_TRUE(token_ring.update(2, {make_node("dead-token-owner", "127.0.0.1", 1, false)}).has_value());
+    const SimpleHttpReply token_dead_fail_open = post_llm_json(
+            entry_port, *alice_token, R"({"model":"m-token-first","messages":[{"role":"user","content":"dead"}]})");
+    EXPECT_EQ(token_dead_fail_open.status, 200);
+
+    // 10. Token rate limit Fail-Open on empty ring (RingUnavailable) -> LLM proxy returns 200 + CAT Error!
+    ASSERT_TRUE(token_ring.update(3, {}).has_value());
+    const SimpleHttpReply token_ring_fail_open = post_llm_json(
+            entry_port, *alice_token, R"({"model":"m-token-first","messages":[{"role":"user","content":"empty"}]})");
+    EXPECT_EQ(token_ring_fail_open.status, 200);
 
     // Shutdown cleanly and flush CAT frames.
     std::promise<void> stop_entry_done;
@@ -1714,6 +1968,10 @@ TEST(LlmProxyConcurrencyIntegrationTest, EnforcesPerModelPerUser429FailOpenOrder
     EXPECT_NE(cat_blob.find(expected_tiny_endpoint), std::string::npos);
     EXPECT_NE(cat_blob.find("result=allow"), std::string::npos);
     EXPECT_NE(cat_blob.find("result=deny"), std::string::npos);
+    EXPECT_NE(cat_blob.find("ConcurrencyLimit.FailOpen"), std::string::npos);
+    EXPECT_NE(cat_blob.find("RateLimit.FailOpen"), std::string::npos);
+    EXPECT_NE(cat_blob.find("ring_unavailable"), std::string::npos);
+    EXPECT_NE(cat_blob.find("stale_epoch"), std::string::npos);
     EXPECT_NE(cat_blob.find("capacity_exceeded"), std::string::npos);
     EXPECT_NE(cat_blob.find("owner_request_failed"), std::string::npos);
 }

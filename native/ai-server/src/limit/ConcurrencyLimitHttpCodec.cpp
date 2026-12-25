@@ -253,6 +253,9 @@ ConcurrencyErrorCode decode_concurrency_http_error(int status_code, std::string_
             if (*decoded->code == "stopping") {
                 return ConcurrencyErrorCode::Stopping;
             }
+            if (*decoded->code == "stale_epoch") {
+                return ConcurrencyErrorCode::StaleEpoch;
+            }
         }
     }
     if (status_code == 507) {
@@ -260,6 +263,9 @@ ConcurrencyErrorCode decode_concurrency_http_error(int status_code, std::string_
     }
     if (status_code == 400) {
         return ConcurrencyErrorCode::InvalidRequest;
+    }
+    if (status_code == 409) {
+        return ConcurrencyErrorCode::StaleEpoch;
     }
     return ConcurrencyErrorCode::OwnerRequestFailed;
 }

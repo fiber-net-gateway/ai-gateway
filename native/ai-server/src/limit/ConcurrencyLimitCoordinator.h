@@ -146,6 +146,9 @@ private:
     send_sync_with_retries(const RateLimitNode &owner, const ConcurrencySyncAction &action,
                            const cat::MessageTraceContext *cat_context, const W3cTraceContext &w3c) noexcept;
     [[nodiscard]] async::DetachedTask run_keepalive_loop() noexcept;
+    [[nodiscard]] async::DetachedTask run_ring_watch_loop(std::shared_ptr<const RateLimitRingSnapshot> initial_ring,
+                                                          async::Watch<std::uint64_t>::Subscriber updates,
+                                                          std::uint64_t initial_update_version) noexcept;
 
     ConcurrencyLimitService *service_ = nullptr;
     RateLimitShardRing *ring_ = nullptr;

@@ -230,7 +230,7 @@ async::Task<void> send_payload_error(http::HttpExchange &exchange, AiServerCatRe
 async::Task<void> send_service_error(http::HttpExchange &exchange, AiServerCatRequest *cat_request,
                                      cat::Event *cat_event, ConcurrencyErrorCode code) noexcept {
     if (cat_event) {
-        (void) cat_event->add_data("result", "error");
+        (void) cat_event->add_data("result", concurrency_error_name(code));
         (void) cat_event->complete(cat::status::Fail);
     }
     switch (code) {
@@ -247,6 +247,11 @@ async::Task<void> send_service_error(http::HttpExchange &exchange, AiServerCatRe
         case ConcurrencyErrorCode::Stopping:
             co_await send_json(exchange, cat_request, 503,
                                R"({"ok":false,"code":"stopping","message":"concurrency limit service is stopping"})");
+            co_return;
+        case ConcurrencyErrorCode::StaleEpoch:
+            co_await send_json(
+                    exchange, cat_request, 409,
+                    R"({"ok":false,"code":"stale_epoch","message":"concurrency limit caller instance epoch is stale"})");
             co_return;
         case ConcurrencyErrorCode::RingUnavailable:
         case ConcurrencyErrorCode::OwnerRequestFailed:

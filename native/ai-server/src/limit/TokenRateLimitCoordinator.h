@@ -34,6 +34,23 @@ enum class RateLimitCoordinatorErrorCode : std::uint8_t {
     Stopping,
 };
 
+[[nodiscard]] inline constexpr std::string_view
+rate_limit_coordinator_error_name(RateLimitCoordinatorErrorCode code) noexcept {
+    switch (code) {
+        case RateLimitCoordinatorErrorCode::RingUnavailable:
+            return "ring_unavailable";
+        case RateLimitCoordinatorErrorCode::OwnerRequestFailed:
+            return "owner_request_failed";
+        case RateLimitCoordinatorErrorCode::OwnerRuleUnavailable:
+            return "owner_rule_unavailable";
+        case RateLimitCoordinatorErrorCode::InvalidOwnerResponse:
+            return "invalid_owner_response";
+        case RateLimitCoordinatorErrorCode::Stopping:
+            return "stopping";
+    }
+    return "unknown_error";
+}
+
 struct RateLimitCoordinatorError {
     RateLimitCoordinatorErrorCode code = RateLimitCoordinatorErrorCode::RingUnavailable;
     RateLimitRemoteError remote;

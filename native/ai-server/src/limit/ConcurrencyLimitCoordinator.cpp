@@ -25,21 +25,7 @@
 namespace fiber::ai_server {
 namespace {
 
-std::string_view concurrency_error_status(ConcurrencyErrorCode code) noexcept {
-    switch (code) {
-        case ConcurrencyErrorCode::RingUnavailable:
-            return "ring_unavailable";
-        case ConcurrencyErrorCode::CapacityExceeded:
-            return "capacity_exceeded";
-        case ConcurrencyErrorCode::InvalidRequest:
-            return "invalid_request";
-        case ConcurrencyErrorCode::OwnerRequestFailed:
-            return "owner_request_failed";
-        case ConcurrencyErrorCode::Stopping:
-            return "stopping";
-    }
-    return "unknown_error";
-}
+std::string_view concurrency_error_status(ConcurrencyErrorCode code) noexcept { return concurrency_error_name(code); }
 
 template<typename Message, typename Integer>
 void add_cat_integer(Message *message, std::string_view key, Integer value) noexcept {
@@ -110,16 +96,22 @@ std::optional<cat::Transaction> start_concurrency_transaction(AiServerCatRequest
 } // namespace
 
 std::uint64_t generate_concurrency_instance_epoch() noexcept {
-    static std::atomic<std::uint64_t> counter{1};
-    const std::uint64_t now_ns = static_cast<std::uint64_t>(
-            std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch())
-                    .count());
-    const std::uint64_t seq = counter.fetch_add(1, std::memory_order_relaxed);
-    std::uint64_t mixed = (now_ns << 16U) ^ (seq * 0x9e3779b97f4a7c15ULL);
-    if (mixed == 0) {
-        mixed = 1;
+    static std::atomic<std::uint64_t> last_epoch{0};
+    const auto now = std::chrono::system_clock::now().time_since_epoch();
+    std::uint64_t candidate =
+            now.count() > 0
+                    ? static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(now).count())
+                    : 1ULL;
+    if (candidate == 0) {
+        candidate = 1ULL;
     }
-    return mixed;
+    std::uint64_t prev = last_epoch.load(std::memory_order_relaxed);
+    for (;;) {
+        const std::uint64_t next = candidate > prev ? candidate : (prev + 1ULL);
+        if (last_epoch.compare_exchange_weak(prev, next, std::memory_order_relaxed)) {
+            return next;
+        }
+    }
 }
 
 ConcurrencyPermit::ConcurrencyPermit(ConcurrencyPermit &&other) noexcept :
@@ -167,8 +159,15 @@ bool ConcurrencyLimitCoordinator::init() noexcept {
     }
     stop_publisher_->publish(false);
     initialized_ = true;
-    keepalive_tasks_.add();
+    auto ring_updates = ring_->subscribe_updates();
+    const std::uint64_t initial_update_version = ring_updates.current().version;
+    auto initial_ring = ring_->snapshot();
+    keepalive_tasks_.add(2);
     async::spawn(service_->primary_loop(), [this]() { return run_keepalive_loop(); });
+    async::spawn(service_->primary_loop(), [this, initial_ring = std::move(initial_ring),
+                                            updates = std::move(ring_updates), initial_update_version]() mutable {
+        return run_ring_watch_loop(std::move(initial_ring), std::move(updates), initial_update_version);
+    });
     return true;
 }
 
@@ -281,7 +280,8 @@ ConcurrencyLimitCoordinator::send_sync_with_retries(const RateLimitNode &owner, 
             co_return *response;
         }
         last_error = response.error();
-        if (last_error.code == ConcurrencyErrorCode::InvalidRequest) {
+        if (last_error.code == ConcurrencyErrorCode::InvalidRequest ||
+            last_error.code == ConcurrencyErrorCode::StaleEpoch) {
             co_return std::unexpected(last_error);
         }
         if (attempt + 1 >= attempts || stopping_.load(std::memory_order_acquire)) {
@@ -344,6 +344,51 @@ async::DetachedTask ConcurrencyLimitCoordinator::run_keepalive_loop() noexcept {
         std::move(result).get<0>();
         (void) co_await trigger_keepalive_now();
         stop_snapshot = stop.current();
+    }
+    keepalive_tasks_.done();
+}
+
+async::DetachedTask
+ConcurrencyLimitCoordinator::run_ring_watch_loop(std::shared_ptr<const RateLimitRingSnapshot> initial_ring,
+                                                 async::Watch<std::uint64_t>::Subscriber updates,
+                                                 std::uint64_t initial_update_version) noexcept {
+    FIBER_ASSERT(service_->primary_loop().in_loop());
+    auto stop = stop_.subscribe();
+    auto stop_snapshot = stop.current();
+    std::uint64_t update_version = initial_update_version;
+    std::shared_ptr<const RateLimitRingSnapshot> prev_ring = std::move(initial_ring);
+    while (!stop_snapshot.value || !*stop_snapshot.value) {
+        auto result =
+                co_await async::when_any([&updates, update_version]() { return updates.next(update_version); },
+                                         [&stop, version = stop_snapshot.version]() { return stop.next(version); });
+        if (result.is<1>()) {
+            std::move(result).get<1>();
+            break;
+        }
+        update_version = std::move(result).get<0>().version;
+        stop_snapshot = stop.current();
+        if (stop_snapshot.value && *stop_snapshot.value) {
+            break;
+        }
+        const auto current_ring = ring_->snapshot();
+        if (prev_ring && current_ring) {
+            for (const RateLimitNode &old_node: prev_ring->nodes) {
+                if (old_node.local) {
+                    continue;
+                }
+                bool still_present = false;
+                for (const RateLimitNode &new_node: current_ring->nodes) {
+                    if (new_node.node_id == old_node.node_id) {
+                        still_present = true;
+                        break;
+                    }
+                }
+                if (!still_present) {
+                    (void) co_await service_->purge_peer(old_node.node_id);
+                }
+            }
+        }
+        prev_ring = current_ring;
     }
     keepalive_tasks_.done();
 }
@@ -487,7 +532,8 @@ ConcurrencyLimitCoordinator::acquire(std::string_view key, std::uint64_t max_con
                                               cat_request ? cat_request->w3c_trace_context() : W3cTraceContext{});
     if (!remote) {
         const RemoteAcquireOutcome rollback_outcome = (remote.error().code == ConcurrencyErrorCode::CapacityExceeded ||
-                                                       remote.error().code == ConcurrencyErrorCode::InvalidRequest)
+                                                       remote.error().code == ConcurrencyErrorCode::InvalidRequest ||
+                                                       remote.error().code == ConcurrencyErrorCode::StaleEpoch)
                                                               ? RemoteAcquireOutcome::Denied
                                                               : RemoteAcquireOutcome::Failed;
         auto follow_up = co_await service_->finish_remote_acquire(key, rollback_outcome, owner->node_id);
@@ -506,7 +552,8 @@ ConcurrencyLimitCoordinator::acquire(std::string_view key, std::uint64_t max_con
     }
 
     if (remote->decision == ConcurrencyDecision::Allowed) {
-        auto follow_up = co_await service_->finish_remote_acquire(key, RemoteAcquireOutcome::Allowed, owner->node_id);
+        auto follow_up = co_await service_->finish_remote_acquire(key, RemoteAcquireOutcome::Allowed, owner->node_id,
+                                                                  plan->proposed_count);
         if (follow_up) {
             schedule_sync(std::move(*follow_up), *owner);
         }

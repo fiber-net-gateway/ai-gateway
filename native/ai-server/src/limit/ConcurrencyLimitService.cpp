@@ -205,16 +205,17 @@ ConcurrencyLimitService::begin_local_acquire(std::string_view key, std::uint64_t
 
 async::Task<std::optional<ConcurrencySyncAction>>
 ConcurrencyLimitService::finish_remote_acquire(std::string_view key, RemoteAcquireOutcome outcome,
-                                               std::string_view target_owner_node_id) noexcept {
+                                               std::string_view target_owner_node_id,
+                                               std::uint64_t proposed_count) noexcept {
     if (!initialized_) {
         co_return std::nullopt;
     }
     InFlightGuard guard(in_flight_ops_);
     const std::uint64_t key_hash = rate_limit_hash64(key);
     Shard &shard = *shards_[shard_index_for(key_hash)];
-    co_return co_await call_on_shard(shard, [key, key_hash, outcome, target_owner_node_id](
+    co_return co_await call_on_shard(shard, [key, key_hash, outcome, target_owner_node_id, proposed_count](
                                                     ConcurrencyLimitStore &store, std::int64_t now_ms) noexcept {
-        return store.finish_remote_acquire(key, key_hash, outcome, target_owner_node_id, now_ms);
+        return store.finish_remote_acquire(key, key_hash, outcome, target_owner_node_id, now_ms, proposed_count);
     });
 }
 

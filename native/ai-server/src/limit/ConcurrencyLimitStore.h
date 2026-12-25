@@ -34,7 +34,26 @@ enum class ConcurrencyErrorCode : std::uint8_t {
     InvalidRequest,
     OwnerRequestFailed,
     Stopping,
+    StaleEpoch,
 };
+
+[[nodiscard]] inline constexpr std::string_view concurrency_error_name(ConcurrencyErrorCode code) noexcept {
+    switch (code) {
+        case ConcurrencyErrorCode::RingUnavailable:
+            return "ring_unavailable";
+        case ConcurrencyErrorCode::CapacityExceeded:
+            return "capacity_exceeded";
+        case ConcurrencyErrorCode::InvalidRequest:
+            return "invalid_request";
+        case ConcurrencyErrorCode::OwnerRequestFailed:
+            return "owner_request_failed";
+        case ConcurrencyErrorCode::Stopping:
+            return "stopping";
+        case ConcurrencyErrorCode::StaleEpoch:
+            return "stale_epoch";
+    }
+    return "unknown_error";
+}
 
 struct ConcurrencyError {
     ConcurrencyErrorCode code = ConcurrencyErrorCode::InvalidRequest;
@@ -122,7 +141,8 @@ public:
 
     [[nodiscard]] std::optional<ConcurrencySyncAction>
     finish_remote_acquire(std::string_view key, std::uint64_t key_hash, RemoteAcquireOutcome outcome,
-                          std::string_view target_owner_node_id, std::int64_t now_ms) noexcept;
+                          std::string_view target_owner_node_id, std::int64_t now_ms,
+                          std::uint64_t proposed_count = 0) noexcept;
 
     [[nodiscard]] std::optional<ConcurrencySyncAction> release_local(std::string_view key, std::uint64_t key_hash,
                                                                      bool is_local_owner,
@@ -162,7 +182,7 @@ private:
     struct LocalSelfState {
         std::uint64_t active_count = 0;
         std::uint64_t pending_count = 0;
-        std::uint64_t next_seq = 0;
+        std::uint64_t max_allowed_proposed = 0;
         std::int64_t last_synced_ms = 0;
         PeerEntry *synced_owner = nullptr;
         bool dirty = false;
@@ -264,6 +284,7 @@ private:
     std::size_t peer_bucket_count_ = 0;
     std::size_t peer_count_ = 0;
     std::uint32_t next_peer_id_ = 1;
+    std::uint64_t next_seq_ = 0;
 
     std::size_t remote_node_count_ = 0;
     std::size_t keepalive_count_ = 0;

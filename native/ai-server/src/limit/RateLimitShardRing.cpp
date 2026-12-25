@@ -8,6 +8,7 @@
 #include <limits>
 #include <utility>
 
+#include <fiber/common/Assert.h>
 #include <fiber/net/IpAddress.h>
 
 namespace fiber::ai_server {
@@ -30,6 +31,8 @@ RateLimitShardRing::RateLimitShardRing() noexcept {
 #else
     std::atomic_store_explicit(&current_, std::make_shared<const RateLimitRingSnapshot>(), std::memory_order_release);
 #endif
+    update_publisher_ = updates_.acquire_publisher();
+    FIBER_ASSERT(update_publisher_.has_value());
 }
 
 std::expected<void, RateLimitRingError> RateLimitShardRing::update(std::uint64_t version,
@@ -96,6 +99,9 @@ std::expected<void, RateLimitRingError> RateLimitShardRing::update(std::uint64_t
     std::shared_ptr<const RateLimitRingSnapshot> published = std::move(next);
     std::atomic_store_explicit(&current_, std::move(published), std::memory_order_release);
 #endif
+    if (update_publisher_) {
+        update_publisher_->publish(++update_seq_);
+    }
     return {};
 }
 
@@ -105,6 +111,10 @@ std::shared_ptr<const RateLimitRingSnapshot> RateLimitShardRing::snapshot() cons
 #else
     return std::atomic_load_explicit(&current_, std::memory_order_acquire);
 #endif
+}
+
+async::Watch<std::uint64_t>::Subscriber RateLimitShardRing::subscribe_updates() noexcept {
+    return updates_.subscribe();
 }
 
 std::optional<std::string> RateLimitShardRing::local_node_id() const {

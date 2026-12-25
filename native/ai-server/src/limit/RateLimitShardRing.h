@@ -11,6 +11,7 @@
 #include <string_view>
 #include <vector>
 
+#include <fiber/async/Watch.h>
 #include <fiber/common/NonCopyable.h>
 #include <fiber/common/NonMovable.h>
 
@@ -59,6 +60,7 @@ public:
                                                                  std::vector<RateLimitNode> nodes);
 
     [[nodiscard]] std::shared_ptr<const RateLimitRingSnapshot> snapshot() const noexcept;
+    [[nodiscard]] async::Watch<std::uint64_t>::Subscriber subscribe_updates() noexcept;
     [[nodiscard]] std::optional<std::string> local_node_id() const;
     [[nodiscard]] std::optional<RateLimitNode> locate_hash(std::uint64_t hash) const;
     [[nodiscard]] std::optional<RateLimitNode> locate_key(std::string_view key) const;
@@ -70,6 +72,9 @@ private:
 #else
     std::shared_ptr<const RateLimitRingSnapshot> current_;
 #endif
+    async::Watch<std::uint64_t> updates_{0};
+    std::optional<async::Watch<std::uint64_t>::Publisher> update_publisher_;
+    std::uint64_t update_seq_ = 0;
 };
 
 [[nodiscard]] std::optional<std::string> java_self_service_node_id(std::string_view ipv4, std::uint16_t port);

@@ -54,8 +54,8 @@ public:
                         std::string_view target_owner_node_id) noexcept;
 
     [[nodiscard]] async::Task<std::optional<ConcurrencySyncAction>>
-    finish_remote_acquire(std::string_view key, RemoteAcquireOutcome outcome,
-                          std::string_view target_owner_node_id) noexcept;
+    finish_remote_acquire(std::string_view key, RemoteAcquireOutcome outcome, std::string_view target_owner_node_id,
+                          std::uint64_t proposed_count = 0) noexcept;
 
     [[nodiscard]] async::Task<std::optional<ConcurrencySyncAction>>
     release_local(std::string_view key, bool is_local_owner, std::string_view target_owner_node_id) noexcept;
